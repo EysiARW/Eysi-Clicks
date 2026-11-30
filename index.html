@@ -12,6 +12,8 @@
   <meta name="theme-color" content="#faf8f5" id="meta-theme-color">
   <!-- Apply a saved Darkroom theme before first paint so returning dark-mode visitors never see a light flash. ThemeManager in app.js takes over after load. -->
   <script>try{if(localStorage.getItem('eysiclicks-theme')==='dark'){document.documentElement.setAttribute('data-theme','dark');document.getElementById('meta-theme-color').setAttribute('content','#0a0a0b');}}catch(e){}</script>
+  <!-- Lite mode for phones with 2 GB of memory or less, very few cores, or data saver on, decided before first paint: the grain holds still and the heaviest decorations stay off (LITE_DEVICE in app.js). -->
+  <script>try{var n=navigator,c=n.connection,m=n.deviceMemory,h=n.hardwareConcurrency;if((c&&c.saveData)||(m&&m<=2)||(h&&h<=2)||matchMedia('(prefers-reduced-data: reduce)').matches){document.documentElement.classList.add('is-lite');}}catch(e){}</script>
 
   <!-- Open Graph / Facebook -->
   <meta property="og:type" content="website">
