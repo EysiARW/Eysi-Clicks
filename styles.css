@@ -447,6 +447,32 @@ html:has(#lightbox.open) .film-grain-layer {
 
 /* ── 4. NAVIGATION ── */
 
+/* Reading line (ScrollMotionController): as long as the page read so far. It sits under the
+   nav and moves up into its place when the nav slides away. GSAP scales the inner bar (and
+   would clear a translate on it), so the slide lives on the wrapper. */
+.reading-line {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 101;
+  height: 2px;
+  transform: translateY(var(--nav-height, 0px));
+  transition: transform 0.38s var(--motion-ease-cinematic);
+  pointer-events: none;
+}
+
+html.nav-away .reading-line {
+  transform: translateY(0);
+}
+
+.reading-line-bar {
+  height: 100%;
+  background: var(--accent-bronze);
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+}
+
 nav {
   position: fixed;
   top: 0;
@@ -1275,6 +1301,16 @@ html[data-theme="dark"] .theme-icon-moon { display: none; }
 .hero-deck.is-animating {
   overflow: visible;
   z-index: 3;
+}
+
+/* Thrown apart by the scroll as the hero leaves (HeroFanController#setScatter) */
+.hero-deck.is-scattered {
+  overflow: visible;
+  z-index: 3;
+}
+
+.hero-deck.is-scattered .hero-card {
+  will-change: transform;
 }
 
 .hero-card {
@@ -3094,6 +3130,11 @@ html[data-theme="dark"] .package-card {
   font-variant-numeric: lining-nums;
 }
 
+.package-amount {
+  /* Same width for every digit, so the count-up doesn't shimmer */
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
 .package-currency {
   margin-right: 0.08em;
   color: var(--accent-bronze);
@@ -3231,6 +3272,71 @@ html[data-theme="dark"] .package-card {
 #closing.has-scrub .closing-line,
 #closing.has-scrub .closing-line .bm-hl.under i {
   animation: none;
+}
+
+/* The same for the About bio */
+.about-wrap.has-scrub .about-bio {
+  opacity: 1;
+  transform: none;
+  transition: none;
+}
+
+.about-wrap.has-scrub .about-bio .bm-hl.under i {
+  animation: none;
+}
+
+/* Section headings whose letters rise with the scroll (ScrollMotionController#headingRise) */
+.about-wrap.has-title-scrub .about-text .section-title {
+  opacity: 1;
+  transform: none;
+  transition: none;
+}
+
+.about-wrap.has-title-scrub .about-text .section-title .bm-char,
+#gallery.has-title-scrub .section-title .bm-char,
+#packages.has-title-scrub .section-title .bm-char {
+  animation: none;
+}
+
+/* Velocity band (VelocityBandController): the three categories in large faint italics,
+   looping across the full width; scrolling speeds it up and turns it with the scroll.
+   Decorative only (aria-hidden); without JavaScript it is one still line. */
+.closing-band {
+  width: 100vw;
+  margin-bottom: var(--space-2xl);
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.closing-band-track {
+  display: flex;
+  width: max-content;
+}
+
+.closing-band.is-running .closing-band-track {
+  will-change: transform;
+}
+
+.closing-band-item {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--font-garamond);
+  font-size: clamp(3rem, 10vw, 8rem);
+  font-style: italic;
+  font-weight: 400;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  color: color-mix(in srgb, var(--text) 9%, transparent);
+}
+
+.closing-band-item i {
+  margin-inline: 0.45em;
+  font-style: normal;
+  color: color-mix(in srgb, var(--accent-bronze) 45%, transparent);
 }
 
 
@@ -3706,6 +3812,7 @@ footer .ft-sub {
      grain stays still, like a paper texture. */
   .grain,
   .film-grain-layer,
+  .reading-line,
   .hero-glow,
   .back-to-top {
     animation: none !important;

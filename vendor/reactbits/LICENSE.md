@@ -36,3 +36,5 @@ variants, https://reactbits.dev):
 - LightboxGrainController (section 8g), from "Grainient"
 - LightboxCarousel (section 8h), from "FlexCarousel" (ported to WebGL2 without the ogl library)
 - FilmGrainController (section 8i), from "Noise"
+- VelocityBandController (section 8j), from "Scroll Velocity"
+- ScrollMotionController#priceCount (section 8c), from "Count Up"; #wordReveal, from "Scroll Reveal"
