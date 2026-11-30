@@ -1,18 +1,18 @@
 /* ============================================================
-   EYSI CLICKS — Luxury Editorial & Museum Portfolio Stylesheet
+   EYSI CLICKS — Editorial Photography Portfolio Stylesheet
    Sections:
-     1.  Local Typefaces & Design System Tokens (Light + Darkroom)
+     1.  Local Typefaces & Design System Tokens (Daylight + Darkroom)
      2.  Base, Scroll & Accessibility Foundations
-     3.  Archival Grain & Bespoke Optical Loupe Cursor
-     4.  Navigation, Telemetry HUD & Theme Switcher
-     5.  Hero Exhibition Section & Floating Archival Plates
-     6.  Philosophy / Auteur Spread & Exhibition Ledger
-     7.  Gallery Archive Controls, Series Filter & View Switcher
-     8.  Exhibition Grid & Contact Sheet Proof Layout
-     9.  Photo Plate Item, Viewfinder Reticles & Editorial Plaque
-    10.  Darkroom Lightbox Inspector, Museum Mat & Filmstrip
-    11.  Colophon Footer
-    12.  View Transitions, Keyframes & Reduced Motion
+     3.  Film Grain & Accessibility Skip Link
+     4.  Navigation & Theme Switcher
+     5.  Hero Section & Fanned Deck Showcase
+     6.  About Section (#about)
+     7.  Gallery Section & Category Controls
+     8.  Category Panels & Story Grids
+     9.  Contact Sheet Proof Cards & Museum Matting
+    10.  Darkroom Lightbox, Coverage Packages (#packages) & Closing (#closing)
+    11.  Colophon Footer & Return-to-Top Control
+    12.  View Transitions, Keyframes, Responsive Rules & Reduced Motion
    ============================================================ */
 
 
@@ -746,17 +746,6 @@ html[data-theme="dark"] .theme-icon-moon { display: none; }
   to {
     opacity: 1;
     transform: translateY(0);
-  }
-}
-
-@keyframes heroMonumentReveal {
-  from {
-    opacity: 0;
-    transform: translateY(14px) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
   }
 }
 
@@ -2693,7 +2682,6 @@ html[data-theme="dark"] .photo-item img {
   -webkit-backface-visibility: hidden;
   user-select: none;
   -webkit-user-select: none;
-  view-transition-name: active-artwork;
 }
 
 @keyframes photoCrossfade {
@@ -2833,11 +2821,6 @@ html[data-theme="dark"] .photo-item img {
   border-color: #ffffff;
   box-shadow: 0 0 10px rgba(255, 255, 255, 0.35);
   transform: scale(1.06);
-}
-
-@keyframes photoBloom {
-  from { opacity: 0; }
-  to   { opacity: 1; }
 }
 
 .lightbox-nav {
@@ -3529,16 +3512,6 @@ footer .ft-sub {
 
 
 /* ── 12. VIEW TRANSITIONS, KEYFRAMES & ACCESSIBILITY ── */
-
-::view-transition-old(active-artwork),
-::view-transition-new(active-artwork) {
-  height: 100%;
-  object-fit: contain;
-}
-
-.photo-item.vt-source img {
-  view-transition-name: active-artwork;
-}
 
 @keyframes slideUp {
   to { opacity: 1; transform: translateY(0); }
