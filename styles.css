@@ -133,6 +133,9 @@ html[data-theme="light"] {
   --film-grain-opacity:  1;
   /* Overlay grows as the fill moves away from white, so the footer's --bg2 needs less */
   --film-grain-footer:   0.42;
+  /* Velocity band ink: plain rgba, so browsers without color-mix() still get a faint line */
+  --band-text:           rgba(17, 17, 17, 0.09);
+  --band-dot:            rgba(130, 106, 78, 0.45);
   --header-height:    5rem;
   --shutter-ease:     cubic-bezier(0.22, 1, 0.36, 1);
   --motion-ease-cinematic: cubic-bezier(0.22, 1, 0.36, 1);
@@ -218,6 +221,8 @@ html[data-theme="dark"] {
   --spotlight-fill:      rgba(243, 231, 211, 0.1);
   --spotlight-edge:      rgba(197, 173, 141, 0.6);
   --film-grain-footer:   0.55;
+  --band-text:           rgba(244, 241, 234, 0.09);
+  --band-dot:            rgba(197, 173, 141, 0.45);
 }
 
 .sr-only {
@@ -244,6 +249,13 @@ html {
   scrollbar-color: var(--border-strong) transparent;
   scroll-behavior: smooth;
   scroll-padding-top: calc(var(--header-height) + 1.25rem);
+}
+
+/* Safari before 16 has no overflow: clip; hidden on the root only (on body it would break
+   the sticky category bar) keeps wide decorations from scrolling the page sideways */
+@supports not (overflow: clip) {
+  html { overflow-x: hidden; }
+  .hero-deck { overflow: hidden; }
 }
 
 ::-webkit-scrollbar        { width: 6px; height: 6px; }
@@ -369,6 +381,11 @@ nav > .film-grain {
 nav.is-scrolled > .film-grain {
   -webkit-mask-image: none;
   mask-image: none;
+}
+
+/* Lite mode (low-memory phones, data saver): the same grain, holding still */
+html.is-lite .film-grain-layer {
+  animation: none;
 }
 
 /* The pinned category bar spans the window; on phones it is not pinned and has no fill */
@@ -898,6 +915,7 @@ html[data-theme="dark"] .theme-icon-moon { display: none; }
   bottom: 0.02em;
   height: 0.13em;
   border-radius: 0.07em;
+  background: var(--accent-bronze);
   background: linear-gradient(90deg, var(--accent-bronze), color-mix(in srgb, var(--accent-bronze) 45%, transparent));
   opacity: 0.52;
   transform: scaleX(0);
@@ -3330,13 +3348,13 @@ html[data-theme="dark"] .package-card {
   line-height: 1.1;
   letter-spacing: -0.02em;
   white-space: nowrap;
-  color: color-mix(in srgb, var(--text) 9%, transparent);
+  color: var(--band-text);
 }
 
 .closing-band-item i {
   margin-inline: 0.45em;
   font-style: normal;
-  color: color-mix(in srgb, var(--accent-bronze) 45%, transparent);
+  color: var(--band-dot);
 }
 
 

@@ -98,6 +98,13 @@ const photoData = {
 
 };
 
+// Lite mode, set in index.html before first paint for phones with 2 GB of memory or less, two
+// cores or fewer, or data saver on: the film grain and velocity band hold still, the rim
+// lights and the photo viewer's moving background stay off, and lead prints stop at the
+// 960px file. Everything else, including the viewer's carousel, is the same.
+const LITE_DEVICE = typeof document !== 'undefined'
+  && Boolean(document.documentElement?.classList?.contains?.('is-lite'));
+
 
 /* ── 1. DOMAIN MODEL & REPOSITORY ── */
 
@@ -1139,7 +1146,7 @@ class GalleryPresenter {
       // The tiny filmstrip thumb doubles as a low-res placeholder while the grid image loads
       picture.style.setProperty?.('--ph-image', `url("${asset.thumbSrc}")`);
       const sourceWebp = document.createElement('source');
-      sourceWebp.srcset = asset.gridSrcset(isLead);
+      sourceWebp.srcset = asset.gridSrcset(isLead && !LITE_DEVICE);
       // Rough share of the viewport a print's cell takes (2 columns, 3 from 1024px)
       sourceWebp.sizes = isLead ? '(min-width: 1024px) 60vw, 80vw' : '(min-width: 1024px) 28vw, 45vw';
       sourceWebp.type = 'image/webp';
@@ -3845,6 +3852,9 @@ class LightboxCarousel {
   });
   static #TAPS = 12;
   static #PIXEL_BUDGET = 4.5e6;
+  // Prints fetched on each side of the centred one; the rest load as the row moves, so opening
+  // the viewer on a phone doesn't download and hold the whole category at once
+  static #LOAD_REACH = 4;
   static #MAT_COLOR = [250 / 255, 248 / 255, 245 / 255];
   static #EMPTY = [28 / 255, 28 / 255, 32 / 255];
 
@@ -4151,8 +4161,11 @@ void main() {
       grid: null,
       full: null,
       fullLoading: false,
+      image: null,
+      requested: false,
     };
     const image = new Image();
+    slot.image = image;
     image.decoding = 'async';
     image.onload = () => {
       if (!this.#slots.includes(slot) || !this.#gl) return;
@@ -4174,8 +4187,23 @@ void main() {
       this.#dirty = true;
       this.#start();
     };
-    image.src = asset.gridSrc || asset.webpSrc || asset.src;
     return slot;
+  }
+
+  #loadAround(index) {
+    const n = this.#slots.length;
+    if (!n || index < 0) return;
+    const reach = Math.min(LightboxCarousel.#LOAD_REACH, Math.floor(n / 2));
+    for (let d = 0; d <= reach; d++) {
+      this.#request(this.#slots[(index + d) % n]);
+      this.#request(this.#slots[(index - d + n) % n]);
+    }
+  }
+
+  #request(slot) {
+    if (!slot || slot.requested) return;
+    slot.requested = true;
+    slot.image.src = slot.asset.gridSrc || slot.asset.webpSrc || slot.asset.src;
   }
 
   #averageColor(image) {
@@ -4250,6 +4278,7 @@ void main() {
     this.#intro.done = false;
     this.#intro.since = 0;
     this.#jumpTo(index);
+    this.#loadAround(index);
     this.#reported = index;
     this.#energy = 0;
     this.#resizePending = true;
@@ -4276,6 +4305,7 @@ void main() {
   show(index) {
     if (!this.isShowing || index < 0 || index >= this.#slots.length) return;
     this.#reported = index;
+    this.#loadAround(index);
     this.closeFocus();
     if (!this.#intro.done || this.#reduced) {
       this.#jumpTo(index);
@@ -4785,7 +4815,9 @@ void main() {
       this.#lastPos -= shift;
     }
 
-    this.#activeIndex = this.#nearest(m, this.#pos);
+    const nearest = this.#nearest(m, this.#pos);
+    if (nearest !== this.#activeIndex) this.#loadAround(nearest);
+    this.#activeIndex = nearest;
     if (this.#settled && intro.done) {
       if (this.#activeIndex !== this.#reported) {
         this.#reported = this.#activeIndex;
@@ -5046,16 +5078,17 @@ class FilmGrainController {
 
 // A vanilla port of React Bits' Scroll Velocity (MIT + Commons Clause, notice in
 // vendor/reactbits/LICENSE.md). The band drifts on its own and speeds up with the scroll,
-// up to six times at 1000 px/s, and turns round when the scroll does. The text is the
-// hero's category line, set
-// once in index.html and cloned to fill the width. Only transform changes, and only while
-// the band is on screen. Reduced motion: the band stays still.
+// up to six times at 1000 px/s, and turns round when the scroll does. The drift is one
+// endless Web Animation on the band's transform, so the browser's compositor runs it and
+// the page does no work while nobody scrolls; scrolling only changes its playback rate,
+// eased back to the resting speed afterwards. The text is the hero's category line, set
+// once in index.html and cloned to fill the width. Paused off screen. Reduced motion: still.
 class VelocityBandController {
   static #OPTIONS = Object.freeze({
-    speed: 36,        // px per second at rest
-    maxBoost: 5,      // extra multiples of speed at full scroll velocity
+    speed: 36,          // px per second at rest
+    maxBoost: 5,        // extra multiples of speed at full scroll velocity
     fullVelocity: 1000, // scroll px per second that gives the full boost
-    smoothing: 8,     // how quickly the boost follows the scroll, per second
+    smoothing: 8,       // how quickly the speed follows the scroll, per second
   });
 
   #transitionCoordinator;
@@ -5063,13 +5096,14 @@ class VelocityBandController {
   #track;
   #item;
   #width = 0;
-  #x = 0;
+  #animation = null;
+  #visible = false;
+  #rate = 1;
   #direction = 1;
   #velocity = 0;
   #lastY = 0;
   #last = 0;
   #frame = 0;
-  #visible = false;
 
   constructor(transitionCoordinator) {
     this.#transitionCoordinator = transitionCoordinator;
@@ -5077,57 +5111,84 @@ class VelocityBandController {
     this.#track = this.#band?.querySelector('.closing-band-track');
     this.#item = this.#track?.querySelector('.closing-band-item');
     if (!this.#item || typeof this.#item.cloneNode !== 'function') return;
-    this.#fill();
-    window.addEventListener('resize', () => this.#fill(), { passive: true });
-    document.fonts?.ready?.then(() => this.#fill());
-    if (this.#transitionCoordinator?.prefersReducedMotion) return;
-    if (typeof requestAnimationFrame !== 'function' || typeof IntersectionObserver === 'undefined') return;
+    const moving = !this.#transitionCoordinator?.prefersReducedMotion
+      && !LITE_DEVICE
+      && typeof this.#track.animate === 'function'
+      && typeof requestAnimationFrame === 'function'
+      && typeof IntersectionObserver !== 'undefined';
+    const refit = () => { if (this.#fill() && moving) this.#build(); };
+    refit();
+    window.addEventListener('resize', refit, { passive: true });
+    document.fonts?.ready?.then(refit);
+    if (!moving) return;
     new IntersectionObserver(entries => {
       this.#visible = entries.some(entry => entry.isIntersecting);
       this.#band.classList.toggle('is-running', this.#visible);
-      if (this.#visible) this.#start();
+      if (!this.#animation) return;
+      if (this.#visible) this.#animation.play();
+      else this.#animation.pause();
     }).observe(this.#band);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) this.#start(); });
+    window.addEventListener('scroll', () => this.#steer(), { passive: true });
   }
 
-  // Enough copies to cover the band plus one, so the loop never shows a gap
+  // Enough copies to cover the band plus one, so the loop never shows a gap. True when the
+  // width of one copy changed.
   #fill() {
     const width = this.#item.getBoundingClientRect().width;
     const span = this.#band.getBoundingClientRect().width;
-    if (!width || !span) return;
-    this.#width = width;
+    if (!width || !span) return false;
     const needed = Math.ceil(span / width) + 1;
     const copies = this.#track.querySelectorAll('.closing-band-item').length;
     for (let i = copies; i < needed; i++) this.#track.appendChild(this.#item.cloneNode(true));
-    this.#x %= width;
+    const changed = Math.abs(width - this.#width) > 0.5;
+    this.#width = width;
+    return changed;
   }
 
-  #start() {
-    if (this.#frame || !this.#visible || document.hidden) return;
+  #build() {
+    const o = VelocityBandController.#OPTIONS;
+    const old = this.#animation;
+    const oldDuration = old?.effect?.getTiming?.().duration;
+    const phase = old && oldDuration ? (old.currentTime % oldDuration) / oldDuration : 0;
+    old?.cancel();
+    const duration = (this.#width / o.speed) * 1000;
+    this.#animation = this.#track.animate(
+      [{ transform: 'translate3d(0,0,0)' }, { transform: `translate3d(${(-this.#width).toFixed(2)}px,0,0)` }],
+      { duration, iterations: Infinity, easing: 'linear' }
+    );
+    // Far from zero, so it can run backwards for days when the scroll turns it round
+    this.#animation.currentTime = duration * (100000 + phase);
+    this.#animation.playbackRate = this.#rate;
+    if (!this.#visible) this.#animation.pause();
+  }
+
+  #steer() {
+    if (!this.#visible || !this.#animation || this.#frame) return;
     this.#last = 0;
     this.#lastY = window.scrollY;
     this.#frame = requestAnimationFrame(t => this.#tick(t));
   }
 
+  // Runs only while the scroll is moving the band, then hands it back to the compositor
   #tick(now) {
     this.#frame = 0;
-    if (!this.#visible || document.hidden) return;
     const o = VelocityBandController.#OPTIONS;
     const dt = this.#last ? Math.min(0.05, (now - this.#last) / 1000) : 1 / 60;
     this.#last = now;
     const y = window.scrollY;
     const raw = (y - this.#lastY) / dt;
     this.#lastY = y;
-    this.#velocity += (raw - this.#velocity) * (1 - Math.exp(-o.smoothing * dt));
+    const ease = 1 - Math.exp(-o.smoothing * dt);
+    this.#velocity += (raw - this.#velocity) * ease;
     if (this.#velocity > 5) this.#direction = 1;
     else if (this.#velocity < -5) this.#direction = -1;
     const boost = Math.min(o.maxBoost, (Math.abs(this.#velocity) / o.fullVelocity) * o.maxBoost);
-    if (this.#width) {
-      this.#x = (this.#x + this.#direction * o.speed * (1 + boost) * dt) % this.#width;
-      if (this.#x < 0) this.#x += this.#width;
-      this.#track.style.transform = `translate3d(${(-this.#x).toFixed(2)}px,0,0)`;
-    }
-    this.#frame = requestAnimationFrame(t => this.#tick(t));
+    const target = this.#direction * (1 + boost);
+    this.#rate += (target - this.#rate) * ease;
+    const settled = Math.abs(this.#velocity) < 2 && Math.abs(this.#rate - this.#direction) < 0.01;
+    if (settled) this.#rate = this.#direction;
+    this.#animation.playbackRate = this.#rate;
+    if (!settled && this.#visible) this.#frame = requestAnimationFrame(t => this.#tick(t));
   }
 }
 
@@ -5142,14 +5203,31 @@ const galleryPresenter      = new GalleryPresenter(repository, transitionCoordin
 const telemetryHud          = new TelemetryHudController();
 const editorialMotion       = new EditorialMotionController(transitionCoordinator);
 const heroFan               = new HeroFanController(transitionCoordinator);
-const scrollMotion          = new ScrollMotionController(heroFan);
-const specularEdge          = new SpecularEdgeController(transitionCoordinator);
 const jellyTabs             = new JellyTabsController(transitionCoordinator);
-const spotlightCards        = new SpotlightCardController(transitionCoordinator);
-const lightboxGrain         = new LightboxGrainController(transitionCoordinator);
-const filmGrain             = new FilmGrainController();
-const velocityBand          = new VelocityBandController(transitionCoordinator);
-lightboxController.attachCarousel(new LightboxCarousel(document.getElementById('lightbox'), transitionCoordinator));
+
+// Scroll motion and the decorative layers start after the first paint, one per idle moment,
+// so a slow phone never runs them all in one long task (measured on a 6x slowed phone: one
+// 477 ms task before this). Every control already works without them, and a #photo- link
+// that opened the viewer during start-up is handed to the carousel when it arrives.
+const whenIdle = typeof requestIdleCallback === 'function'
+  ? task => requestIdleCallback(task, { timeout: 1000 })
+  : task => setTimeout(task, 50);
+const deferredStart = [
+  () => new ScrollMotionController(heroFan),
+  () => new FilmGrainController(),
+  () => LITE_DEVICE || new SpecularEdgeController(transitionCoordinator),
+  () => new SpotlightCardController(transitionCoordinator),
+  () => new VelocityBandController(transitionCoordinator),
+  () => lightboxController.attachCarousel(new LightboxCarousel(document.getElementById('lightbox'), transitionCoordinator)),
+  () => LITE_DEVICE || new LightboxGrainController(transitionCoordinator),
+];
+const startNext = () => {
+  const task = deferredStart.shift();
+  if (!task) return;
+  task();
+  if (deferredStart.length) whenIdle(startNext);
+};
+whenIdle(startNext);
 
 // Keep the footer copyright year current without a yearly edit
 const footerYearEl = document.getElementById('ft-year');
