@@ -1700,6 +1700,7 @@ class HeroFanController {
   #config = HeroFanController.#OPTIONS;
   #motif = null;
   #motifToken = 0;
+  #scatter = 0;
 
   constructor(transitionCoordinator) {
     this.#transitionCoordinator = transitionCoordinator;
@@ -1728,6 +1729,17 @@ class HeroFanController {
 
   get #reduced() {
     return Boolean(this.#transitionCoordinator?.prefersReducedMotion);
+  }
+
+  // Scroll-linked, from ScrollMotionController: 0 is the resting fan, 1 has the cards thrown
+  // apart as the hero scrolls away. It rides on top of the entrance and hover, and is scaled
+  // by the entrance progress, so cards not yet dealt stay in the deck.
+  setScatter(amount) {
+    const next = Math.min(1, Math.max(0, amount));
+    if (!this.#stage || next === this.#scatter) return;
+    this.#scatter = next;
+    this.#stage.classList.toggle('is-scattered', next > 0);
+    if (this.#layout && this.#time !== null) this.#render();
   }
 
   // ── Geometry (ported) ──
@@ -2037,7 +2049,18 @@ class HeroFanController {
       rotation = side * -75 + (rotation - side * -75) * p;
     }
     const off = this.#offsets[i];
-    return { x: x + off.x.x, y: y + off.y.x, rotation: rotation + off.r.x };
+    let scale = 1;
+    const s = this.#scatter * p;
+    if (s > 0) {
+      // In card widths from the middle of the fan: outer cards travel furthest
+      const lean = (final.x * fit) / L.width;
+      x += lean * L.width * 0.85 * s;
+      y -= (0.3 + Math.abs(lean) * 0.25) * L.height * s;
+      rotation += lean * 9 * s;
+      // Depth: the front card comes forward, the back ones fall away
+      scale = 1 + (this.#layer(i) / Math.max(1, this.#count - 1) - 0.5) * 0.18 * s;
+    }
+    return { x: x + off.x.x, y: y + off.y.x, rotation: rotation + off.r.x, scale };
   }
 
   #render(only) {
@@ -2052,7 +2075,8 @@ class HeroFanController {
       const pose = this.#place(i, progress);
       const left = L.originX + pose.x - L.width / 2;
       const top = L.originY + pose.y - L.height / 2;
-      const transform = `translate(${left.toFixed(2)}px,${top.toFixed(2)}px) rotate(${pose.rotation.toFixed(3)}deg)`;
+      const scale = pose.scale === 1 ? '' : ` scale(${pose.scale.toFixed(4)})`;
+      const transform = `translate(${left.toFixed(2)}px,${top.toFixed(2)}px) rotate(${pose.rotation.toFixed(3)}deg)${scale}`;
       // The lifted card comes to the front; the rest keep their resting order
       const z = 1 + this.#layer(i) + (i === this.#active ? this.#count : 0);
       const cache = this.#written[i];
@@ -2277,22 +2301,58 @@ class HeroFanController {
 
 /* ── 8c. SCROLL-LINKED MOTION (GSAP ScrollTrigger) ── */
 
-// Two moments are tied to the scroll position itself rather than to a timer: the hero eases
-// back as the page leaves it, and the closing tagline lights up word by word as it arrives.
-// GSAP is optional. Without it, or with reduced motion, the CSS versions stay in charge.
+// The "scroll story" (owner request, 2026-11-30): moments tied to the scroll position itself
+// rather than to a timer. A bronze reading line tracks the page; the hero eases back and its
+// fan is thrown apart as the page leaves it; section headings rise letter by letter and the
+// About bio and closing tagline light up word by word as they arrive; the Coverage prices
+// count up once. GSAP is optional. Without it, or with reduced motion, the CSS versions stay
+// in charge (the reading line still tracks the page, without its glide).
 class ScrollMotionController {
   #gsap = (typeof window !== 'undefined' && window.gsap) || null;
+  #heroFan;
 
-  constructor() {
+  constructor(heroFan = null) {
+    this.#heroFan = heroFan;
     const ScrollTrigger = typeof window !== 'undefined' ? window.ScrollTrigger : null;
     if (!this.#gsap || !ScrollTrigger) return;
     this.#gsap.registerPlugin(ScrollTrigger);
 
+    this.#readingLine();
     const media = this.#gsap.matchMedia();
     // Wide screens only: on phones the deck sits below the text, so the hero is still
     // being read while it scrolls and must not fade.
     media.add('(prefers-reduced-motion: no-preference) and (min-width: 960px)', () => this.#heroExit());
-    media.add('(prefers-reduced-motion: no-preference)', () => this.#closingReveal());
+    media.add('(prefers-reduced-motion: no-preference)', () => {
+      this.#fanScatter();
+      this.#headingRise();
+      const undoBio = this.#wordReveal(document.querySelector('.about-bio'), document.querySelector('.about-wrap'), 'clamp(top 88%)', 'clamp(top 52%)');
+      const undoClosing = this.#wordReveal(document.querySelector('#closing .closing-line'), document.getElementById('closing'), 'clamp(top 88%)', 'clamp(top 48%)');
+      this.#priceCount();
+      return () => { undoBio?.(); undoClosing?.(); };
+    });
+  }
+
+  // A 2px bronze line across the top of the window, as long as the page read so far. It sits
+  // under the nav while the nav shows and moves up into its place when the nav slides away.
+  #readingLine() {
+    const nav = document.getElementById('navbar');
+    if (!nav) return;
+    const line = document.createElement('div');
+    line.className = 'reading-line';
+    line.setAttribute('aria-hidden', 'true');
+    const bar = document.createElement('div');
+    bar.className = 'reading-line-bar';
+    line.appendChild(bar);
+    document.body.appendChild(line);
+    const root = document.documentElement;
+    const place = () => root.style.setProperty?.('--nav-height', `${Math.round(nav.getBoundingClientRect().height)}px`);
+    place();
+    window.addEventListener('resize', place, { passive: true });
+    this.#gsap.fromTo(bar, { scaleX: 0 }, {
+      scaleX: 1,
+      ease: 'none',
+      scrollTrigger: { trigger: root, start: 'top top', end: 'max', scrub: true }
+    });
   }
 
   #heroExit() {
@@ -2306,34 +2366,108 @@ class ScrollMotionController {
     });
   }
 
-  #closingReveal() {
-    const section = document.getElementById('closing');
-    const line = section?.querySelector('.closing-line');
-    if (!line) return undefined;
+  // HeroFanController owns the cards' transforms, so the scroll only hands it an amount
+  #fanScatter() {
+    const stage = document.querySelector('.hero-deck');
+    if (!stage || !this.#heroFan?.setScatter) return undefined;
+    const trigger = window.ScrollTrigger.create({
+      trigger: stage,
+      start: 'clamp(center 55%)',
+      end: 'clamp(bottom top)',
+      scrub: 0.5,
+      onUpdate: self => this.#heroFan.setScatter(self.progress)
+    });
+    return () => { trigger.kill(); this.#heroFan.setScatter(0); };
+  }
+
+  // The headings' characters are already split (EditorialMotionController); here they rise
+  // into place with the scroll instead of on a timer
+  #headingRise() {
+    const hosts = [
+      [document.querySelector('.about-wrap'), document.querySelector('.about-text .section-title')],
+      [document.getElementById('gallery'), document.querySelector('#gallery .section-title')],
+      [document.getElementById('packages'), document.querySelector('#packages .section-title')],
+    ];
+    const undo = [];
+    hosts.forEach(([host, title]) => {
+      const chars = title ? Array.from(title.querySelectorAll('.bm-char')) : [];
+      if (!host || !chars.length) return;
+      host.classList.add('has-title-scrub');
+      this.#gsap.fromTo(chars,
+        { yPercent: 70, rotationX: -70, opacity: 0, transformPerspective: 600 },
+        {
+          yPercent: 0, rotationX: 0, opacity: 1, ease: 'power2.out', stagger: 0.06,
+          scrollTrigger: { trigger: title, start: 'clamp(top 94%)', end: 'clamp(top 64%)', scrub: 0.5 }
+        });
+      undo.push(() => host.classList.remove('has-title-scrub'));
+    });
+    return () => undo.forEach(fn => fn());
+  }
+
+  // Word by word, then the bronze underline under the highlighted phrase
+  #wordReveal(line, host, start, end) {
+    if (!line || !host) return undefined;
     const units = this.#splitWords(line);
     const underline = line.querySelector('.bm-hl.under i');
-    section.classList.add('has-scrub');
+    host.classList.add('has-scrub');
 
     const timeline = this.#gsap.timeline({
       defaults: { ease: 'none' },
-      // clamp(): the section sits near the end of the page, so the range must finish
-      // within the scroll that actually exists
-      scrollTrigger: { trigger: section, start: 'clamp(top 88%)', end: 'clamp(top 48%)', scrub: 0.4 }
+      // clamp(): near the ends of the page the range must finish within the scroll that exists
+      scrollTrigger: { trigger: line, start, end, scrub: 0.4 }
     });
     timeline.fromTo(units, { opacity: 0.16 }, { opacity: 1, duration: 0.3, stagger: 0.08 });
     if (underline) timeline.fromTo(underline, { scaleX: 0 }, { scaleX: 1, duration: 0.35 }, '>-0.15');
 
     // matchMedia reverts the tweens; this hands the line back to the CSS entrance
-    return () => section.classList.remove('has-scrub');
+    return () => host.classList.remove('has-scrub');
+  }
+
+  // React Bits' Count Up, once: each price runs up from zero as the Coverage cards rise
+  #priceCount() {
+    const prices = Array.from(document.querySelectorAll('#packages .package-price'));
+    const tweens = [];
+    prices.forEach((price, i) => {
+      const amount = this.#amountNode(price);
+      const target = Number((amount?.textContent || '').replace(/[^0-9]/g, ''));
+      if (!amount || !target) return;
+      const format = value => Math.round(value).toLocaleString('en-US');
+      const state = { value: 0 };
+      tweens.push(this.#gsap.to(state, {
+        value: target,
+        duration: 1.6,
+        delay: 0.25 + i * 0.15,
+        ease: 'power3.out',
+        onStart: () => price.classList.add('is-counting'),
+        onUpdate: () => { amount.textContent = format(Math.round(state.value / 10) * 10); },
+        onComplete: () => { amount.textContent = format(target); price.classList.remove('is-counting'); },
+        scrollTrigger: { trigger: price, start: 'top 88%', once: true }
+      }));
+      amount.textContent = '0';
+    });
+    return () => tweens.forEach(tween => tween.progress(1));
+  }
+
+  // The figure after the peso sign, in a span of its own so only the digits change
+  #amountNode(price) {
+    const existing = price.querySelector('.package-amount');
+    if (existing) return existing;
+    const text = Array.from(price.childNodes).find(node => node.nodeType === 3 && node.textContent.trim());
+    if (!text) return null;
+    const amount = document.createElement('span');
+    amount.className = 'package-amount';
+    amount.textContent = text.textContent.trim();
+    price.replaceChild(amount, text);
+    return amount;
   }
 
   // Wraps each word in a span once; the highlighted phrase stays one unit. Words stay
   // inline with real spaces between them, so wrapping and screen readers are unchanged.
   #splitWords(line) {
-    if (line.dataset.split === 'true') return Array.from(line.querySelectorAll('.closing-word'));
+    if (line.dataset.split === 'true') return Array.from(line.querySelectorAll('.scroll-word'));
     Array.from(line.childNodes).forEach(node => {
       if (node.nodeType === 1) {
-        node.classList.add('closing-word');
+        node.classList.add('scroll-word');
         return;
       }
       if (node.nodeType !== 3) return;
@@ -2345,14 +2479,14 @@ class ScrollMotionController {
           return;
         }
         const word = document.createElement('span');
-        word.className = 'closing-word';
+        word.className = 'scroll-word';
         word.textContent = part;
         fragment.appendChild(word);
       });
       line.replaceChild(fragment, node);
     });
     line.dataset.split = 'true';
-    return Array.from(line.querySelectorAll('.closing-word'));
+    return Array.from(line.querySelectorAll('.scroll-word'));
   }
 }
 
@@ -4908,6 +5042,96 @@ class FilmGrainController {
 }
 
 
+/* ── 8j. VELOCITY BAND (the categories looping above the closing tagline, pushed by the scroll) ── */
+
+// A vanilla port of React Bits' Scroll Velocity (MIT + Commons Clause, notice in
+// vendor/reactbits/LICENSE.md). The band drifts on its own and speeds up with the scroll,
+// up to six times at 1000 px/s, and turns round when the scroll does. The text is the
+// hero's category line, set
+// once in index.html and cloned to fill the width. Only transform changes, and only while
+// the band is on screen. Reduced motion: the band stays still.
+class VelocityBandController {
+  static #OPTIONS = Object.freeze({
+    speed: 36,        // px per second at rest
+    maxBoost: 5,      // extra multiples of speed at full scroll velocity
+    fullVelocity: 1000, // scroll px per second that gives the full boost
+    smoothing: 8,     // how quickly the boost follows the scroll, per second
+  });
+
+  #transitionCoordinator;
+  #band;
+  #track;
+  #item;
+  #width = 0;
+  #x = 0;
+  #direction = 1;
+  #velocity = 0;
+  #lastY = 0;
+  #last = 0;
+  #frame = 0;
+  #visible = false;
+
+  constructor(transitionCoordinator) {
+    this.#transitionCoordinator = transitionCoordinator;
+    this.#band = document.querySelector('.closing-band');
+    this.#track = this.#band?.querySelector('.closing-band-track');
+    this.#item = this.#track?.querySelector('.closing-band-item');
+    if (!this.#item || typeof this.#item.cloneNode !== 'function') return;
+    this.#fill();
+    window.addEventListener('resize', () => this.#fill(), { passive: true });
+    document.fonts?.ready?.then(() => this.#fill());
+    if (this.#transitionCoordinator?.prefersReducedMotion) return;
+    if (typeof requestAnimationFrame !== 'function' || typeof IntersectionObserver === 'undefined') return;
+    new IntersectionObserver(entries => {
+      this.#visible = entries.some(entry => entry.isIntersecting);
+      this.#band.classList.toggle('is-running', this.#visible);
+      if (this.#visible) this.#start();
+    }).observe(this.#band);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) this.#start(); });
+  }
+
+  // Enough copies to cover the band plus one, so the loop never shows a gap
+  #fill() {
+    const width = this.#item.getBoundingClientRect().width;
+    const span = this.#band.getBoundingClientRect().width;
+    if (!width || !span) return;
+    this.#width = width;
+    const needed = Math.ceil(span / width) + 1;
+    const copies = this.#track.querySelectorAll('.closing-band-item').length;
+    for (let i = copies; i < needed; i++) this.#track.appendChild(this.#item.cloneNode(true));
+    this.#x %= width;
+  }
+
+  #start() {
+    if (this.#frame || !this.#visible || document.hidden) return;
+    this.#last = 0;
+    this.#lastY = window.scrollY;
+    this.#frame = requestAnimationFrame(t => this.#tick(t));
+  }
+
+  #tick(now) {
+    this.#frame = 0;
+    if (!this.#visible || document.hidden) return;
+    const o = VelocityBandController.#OPTIONS;
+    const dt = this.#last ? Math.min(0.05, (now - this.#last) / 1000) : 1 / 60;
+    this.#last = now;
+    const y = window.scrollY;
+    const raw = (y - this.#lastY) / dt;
+    this.#lastY = y;
+    this.#velocity += (raw - this.#velocity) * (1 - Math.exp(-o.smoothing * dt));
+    if (this.#velocity > 5) this.#direction = 1;
+    else if (this.#velocity < -5) this.#direction = -1;
+    const boost = Math.min(o.maxBoost, (Math.abs(this.#velocity) / o.fullVelocity) * o.maxBoost);
+    if (this.#width) {
+      this.#x = (this.#x + this.#direction * o.speed * (1 + boost) * dt) % this.#width;
+      if (this.#x < 0) this.#x += this.#width;
+      this.#track.style.transform = `translate3d(${(-this.#x).toFixed(2)}px,0,0)`;
+    }
+    this.#frame = requestAnimationFrame(t => this.#tick(t));
+  }
+}
+
+
 /* ── 9. APPLICATION BOOTSTRAP ── */
 
 const repository            = new PortfolioRepository(photoData, CATS);
@@ -4918,12 +5142,13 @@ const galleryPresenter      = new GalleryPresenter(repository, transitionCoordin
 const telemetryHud          = new TelemetryHudController();
 const editorialMotion       = new EditorialMotionController(transitionCoordinator);
 const heroFan               = new HeroFanController(transitionCoordinator);
-const scrollMotion          = new ScrollMotionController();
+const scrollMotion          = new ScrollMotionController(heroFan);
 const specularEdge          = new SpecularEdgeController(transitionCoordinator);
 const jellyTabs             = new JellyTabsController(transitionCoordinator);
 const spotlightCards        = new SpotlightCardController(transitionCoordinator);
 const lightboxGrain         = new LightboxGrainController(transitionCoordinator);
 const filmGrain             = new FilmGrainController();
+const velocityBand          = new VelocityBandController(transitionCoordinator);
 lightboxController.attachCarousel(new LightboxCarousel(document.getElementById('lightbox'), transitionCoordinator));
 
 // Keep the footer copyright year current without a yearly edit
