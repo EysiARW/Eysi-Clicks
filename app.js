@@ -1,16 +1,25 @@
 /* ============================================================
    EYSI CLICKS — app.js
-   Object-Oriented Luxury Portfolio Architecture
+   Object-Oriented Portfolio Architecture
    Sections:
      0. PHOTO DATA — add or remove your photos here
-     1. Domain Model & Value Objects (PhotoAsset, PortfolioRepository)
+     1. Domain Model & Repository (PhotoAsset, PortfolioRepository)
      2. ViewTransitionCoordinator (Same-Document View Transitions API)
-     3. ThemeManager (Archival Daylight / Darkroom Obsidian)
-     4. CursorLoupeController (Fine-Pointer Optical Reticle)
-     5. LightboxController (Darkroom Loupe, Museum Mat)
-     6. GalleryPresenter (Tabs, Orientation, Contact Sheet Proofs)
-     7. TelemetryHudController (Scrollspy, Focal Continuum, Local Clock)
-     8. Application Bootstrap
+     3. ThemeManager (Daylight / Darkroom)
+     5. LightboxController (Photo Viewer, Hash Sync & Classic Fallback)
+     6. GalleryPresenter (Tabs, Story Grids, Fold Glide & Hero Frames)
+     7. TelemetryHudController (Navbar Hide/Show, Scrollspy, Back-to-Top)
+     8. Motion & WebGL Controllers:
+        8.  EditorialMotionController (Kinetic Type & Scroll Reveals)
+        8b. HeroFanController (5-Card Hero Fan)
+        8c. ScrollMotionController (GSAP ScrollTrigger Scrubs)
+        8d. SpecularEdgeController (WebGL2 Rim Light on Buttons)
+        8e. JellyTabsController (Spring Category Tabs)
+        8f. SpotlightCardController (Pointer Spotlight on Coverage Cards)
+        8g. LightboxGrainController (WebGL2 Grainient Backdrop)
+        8h. LightboxCarousel (WebGL2 Bending Row of Matted Prints)
+        8i. FilmGrainController (Living Page Film Grain)
+     9. Application Bootstrap
    ============================================================ */
 
 
@@ -275,12 +284,18 @@ class ViewTransitionCoordinator {
       const transition = document.startViewTransition(() => {
         mutationCallback();
       });
+      // Always handle AbortError when rapid interactions supersede a transition,
+      // even when no afterCallback is provided (e.g. rapid ThemeManager toggles).
+      transition.ready?.catch(() => {});
+      const settled = transition.finished?.catch(() => {});
       if (typeof afterCallback === 'function') {
-        transition.finished
-          .catch(() => {})
-          .finally(() => {
+        if (settled) {
+          settled.finally(() => {
             afterCallback();
           });
+        } else {
+          afterCallback();
+        }
       }
     } catch {
       mutationCallback();
@@ -351,57 +366,6 @@ class ThemeManager {
 }
 
 
-/* ── 4. BESPOKE OPTICAL LOUPE CURSOR CONTROLLER ── */
-
-class CursorLoupeController {
-  #el;
-  #textEl;
-  #finePointerQuery;
-  #targetX = -100;
-  #targetY = -100;
-  #rafId = null;
-
-  constructor() {
-    this.#el     = document.getElementById('cursor-loupe');
-    this.#textEl = document.getElementById('cursor-loupe-text');
-    this.#finePointerQuery = window.matchMedia('(hover: hover) and (pointer: fine)');
-    if (this.#el && this.#finePointerQuery.matches) {
-      this.#bindGlobalTracking();
-    }
-  }
-
-  #bindGlobalTracking() {
-    window.addEventListener('mousemove', e => {
-      this.#targetX = e.clientX;
-      this.#targetY = e.clientY;
-      if (!this.#rafId) {
-        this.#rafId = requestAnimationFrame(() => {
-          if (this.#el) {
-            this.#el.style.transform = `translate3d(${this.#targetX + 16}px, ${this.#targetY + 16}px, 0) scale(1)`;
-          }
-          this.#rafId = null;
-        });
-      }
-    }, { passive: true });
-  }
-
-  attachInteractiveTarget(element, label = 'INSPECT PHOTO') {
-    if (!this.#el || !this.#finePointerQuery.matches || !element) return;
-    element.addEventListener('mouseenter', () => {
-      if (this.#textEl) this.#textEl.textContent = label;
-      this.#el.classList.add('active');
-    });
-    element.addEventListener('mouseleave', () => {
-      this.#el.classList.remove('active');
-    });
-  }
-
-  hide() {
-    if (this.#el) this.#el.classList.remove('active');
-  }
-}
-
-
 /* ── 5. LIGHTBOX CONTROLLER ("THE DARKROOM LOUPE") ── */
 
 const LightboxState = Object.freeze({
@@ -418,13 +382,11 @@ class LightboxController {
   #catBadgeEl;
   #filmstripEl;
   #transitionCoordinator;
-  #cursorLoupe;
 
   #state = LightboxState.CLOSED;
   #images = [];
   #currentIndex = 0;
   #lastFocusedElement = null;
-  #activeSourceFigure = null;
   #preloadCache = new Map();
   #flightToken = 0;
   // GSAP is optional: without it (or with reduced motion) swipes and pans keep their plain behaviour
@@ -432,9 +394,8 @@ class LightboxController {
   #pictureEl = null;
   #carousel = null;
 
-  constructor(transitionCoordinator, cursorLoupe) {
+  constructor(transitionCoordinator) {
     this.#transitionCoordinator = transitionCoordinator;
-    this.#cursorLoupe    = cursorLoupe;
     this.#lightboxEl     = document.getElementById('lightbox');
     this.#imgEl          = document.getElementById('lightbox-img');
     this.#sourceWebpEl   = document.getElementById('lightbox-source-webp');
@@ -496,16 +457,10 @@ class LightboxController {
 
   open(images, index, sourceFigure = null) {
     if (!images || !images.length || !this.#lightboxEl) return;
-    this.#cursorLoupe?.hide();
     this.#lastFocusedElement = document.activeElement;
     this.#images = images;
     this.#currentIndex = Math.max(0, Math.min(index, images.length - 1));
     this.#state = LightboxState.VIEWING;
-
-    this.#clearSourceTransitionClass();
-    if (sourceFigure) {
-      this.#activeSourceFigure = sourceFigure;
-    }
 
     this.#renderFilmstrip();
     this.#carousel?.open(images, this.#currentIndex);
@@ -621,7 +576,6 @@ class LightboxController {
     this.#carousel?.close();
     this.#lightboxEl.classList.remove('open');
     document.body.style.overflow = '';
-    this.#clearSourceTransitionClass();
     if (restoreTarget && typeof restoreTarget.focus === 'function') {
       restoreTarget.focus();
     }
@@ -681,11 +635,6 @@ class LightboxController {
       void this.#imgEl.offsetWidth;
       this.#imgEl.classList.add('frame-crossfade');
     }
-  }
-
-  #clearSourceTransitionClass() {
-    document.querySelectorAll('.photo-item.vt-source').forEach(el => el.classList.remove('vt-source'));
-    this.#activeSourceFigure = null;
   }
 
   // A frame that is still downloading shows its small filmstrip thumb (usually already
@@ -1001,15 +950,13 @@ class GalleryPresenter {
   #repository;
   #transitionCoordinator;
   #lightbox;
-  #cursorLoupe;
   #revealObserver = null;
   #renderedCategories = new Set();
 
-  constructor(repository, transitionCoordinator, lightbox, cursorLoupe) {
+  constructor(repository, transitionCoordinator, lightbox) {
     this.#repository            = repository;
     this.#transitionCoordinator = transitionCoordinator;
     this.#lightbox              = lightbox;
-    this.#cursorLoupe           = cursorLoupe;
 
     this.#setupIntersectionObserver();
     this.#populateStaticCounts();
@@ -1236,8 +1183,6 @@ class GalleryPresenter {
       figure.appendChild(picture);
       figure.appendChild(figcaption);
 
-      this.#cursorLoupe?.attachInteractiveTarget(figure, 'INSPECT');
-
       figure.addEventListener('mouseenter', () => this.#lightbox.preload(asset), { passive: true });
       // Touch has no hover: start fetching the full-size frame as soon as the finger lands
       figure.addEventListener('pointerdown', () => this.#lightbox.preload(asset), { passive: true });
@@ -1351,8 +1296,6 @@ class GalleryPresenter {
 
   #bindHeroFloatingFrames() {
     document.querySelectorAll('.hero-frame').forEach(frame => {
-      this.#cursorLoupe?.attachInteractiveTarget(frame, 'VIEW PHOTO');
-
       const handler = () => {
         const cat = frame.dataset.cat;
         const slug = (frame.dataset.slug || '').toLowerCase();
@@ -1435,16 +1378,9 @@ class TelemetryHudController {
   #navEl;
   #navLinks;
   #sections;
-  #hudChapter;
   #bttBtn;
   #currentSectionId = null;
   #lastScrollY = 0;
-
-  static #CHAPTERS = {
-    hero:    'EYSI CLICKS',
-    about:   'Andrei C. Capoy',
-    gallery: 'Selected Works',
-  };
 
   constructor() {
     this.#navEl      = document.getElementById('navbar');
@@ -1452,7 +1388,6 @@ class TelemetryHudController {
     this.#sections   = this.#navLinks
       .map(link => document.getElementById(link.dataset.section))
       .filter(Boolean);
-    this.#hudChapter = document.getElementById('hud-chapter');
     this.#bttBtn     = document.getElementById('back-to-top');
 
     this.#bindScroll();
@@ -1506,9 +1441,6 @@ class TelemetryHudController {
     this.#navLinks.forEach(link => {
       link.classList.toggle('active', link.dataset.section === id);
     });
-    if (this.#hudChapter) {
-      this.#hudChapter.textContent = TelemetryHudController.#CHAPTERS[id] || TelemetryHudController.#CHAPTERS.hero;
-    }
   }
 
   #bindScroll() {
@@ -1535,9 +1467,6 @@ class TelemetryHudController {
 /* ── 8. EDITORIAL MONOGRAPH MOTION CONTROLLER ── */
 
 class EditorialMotionController {
-  #heroSection;
-  #heroDeck;
-  #grainEl;
   #aboutSection;
   #aboutWrap;
   #gallerySection;
@@ -1548,9 +1477,6 @@ class EditorialMotionController {
 
   constructor(transitionCoordinator) {
     this.#transitionCoordinator = transitionCoordinator;
-    this.#heroSection    = document.getElementById('hero');
-    this.#heroDeck       = document.querySelector('.hero-deck');
-    this.#grainEl        = document.querySelector('.grain');
     this.#aboutSection   = document.getElementById('about');
     this.#aboutWrap      = document.querySelector('.about-wrap');
     this.#gallerySection = document.getElementById('gallery');
@@ -1560,7 +1486,6 @@ class EditorialMotionController {
 
     this.#initKineticTypography();
     this.#initScrollObservers();
-    this.#initCameraRigAndGrain();
     this.#initEntranceCleanup();
   }
 
@@ -1661,10 +1586,6 @@ class EditorialMotionController {
         wordIdx += 2;
       }
     });
-  }
-
-  #initCameraRigAndGrain() {
-    // Static archival grain with CSS strict containment requires zero scroll/mousemove style mutations
   }
 
   #initScrollObservers() {
@@ -4992,9 +4913,8 @@ class FilmGrainController {
 const repository            = new PortfolioRepository(photoData, CATS);
 const transitionCoordinator = new ViewTransitionCoordinator();
 const themeManager          = new ThemeManager(transitionCoordinator);
-const cursorLoupe           = new CursorLoupeController();
-const lightboxController    = new LightboxController(transitionCoordinator, cursorLoupe);
-const galleryPresenter      = new GalleryPresenter(repository, transitionCoordinator, lightboxController, cursorLoupe);
+const lightboxController    = new LightboxController(transitionCoordinator);
+const galleryPresenter      = new GalleryPresenter(repository, transitionCoordinator, lightboxController);
 const telemetryHud          = new TelemetryHudController();
 const editorialMotion       = new EditorialMotionController(transitionCoordinator);
 const heroFan               = new HeroFanController(transitionCoordinator);
