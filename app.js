@@ -6,12 +6,13 @@
      1. Domain Model & Repository (PhotoAsset, PortfolioRepository)
      2. ViewTransitionCoordinator (Same-Document View Transitions API)
      3. ThemeManager (Daylight / Darkroom)
+     5. CurtainController (Opening Curtain), SmoothScroll (Lenis)
      6. GalleryPresenter (Tabs, Current Photo, Plain Strip Fallback & Hero Frames)
      7. TelemetryHudController (Navbar Hide/Show, Scrollspy, Back-to-Top)
      8. Motion & WebGL Controllers:
         8.  EditorialMotionController (Kinetic Type & Scroll Reveals)
         8b. HeroFanController (5-Card Hero Fan)
-        8c. ScrollMotionController (GSAP ScrollTrigger Scrubs)
+        8c. ScrollMotionController (GSAP ScrollTrigger Scenes)
         8d. SpecularEdgeController (WebGL2 Rim Light on Buttons)
         8e. JellyTabsController (Spring Category Tabs)
         8f. SpotlightCardController (Pointer Spotlight on Coverage Cards)
@@ -358,6 +359,128 @@ class ThemeManager {
 }
 
 
+/* ── 5. CURTAIN & SMOOTH SCROLL ── */
+
+// The opening curtain: the name rises out of a mask, a bronze line fills with what is really
+// loading (the fonts and the five hero photos), and the curtain lifts into the hero's own
+// entrance. index.html decides before first paint whether it plays (once per visit).
+class CurtainController {
+  static #SHORTEST = 1100; // ms, so the name can be read
+  static #LONGEST = 2600;  // ms: slow photos never hold the page back
+  static #LIFT = 950;
+
+  #root = document.documentElement;
+  #el = document.querySelector('.curtain');
+  #waiting = [];
+  #lifted = false;
+
+  constructor() {
+    const playing = this.#root.classList?.contains?.('is-curtained') && this.#el
+      && typeof this.#el.animate === 'function' && typeof requestAnimationFrame === 'function';
+    if (!playing) {
+      this.#lifted = true;
+      this.#root.classList?.remove?.('is-curtained');
+      return;
+    }
+    this.#play();
+  }
+
+  // Runs now, or as the curtain starts to lift
+  whenLifting(callback) {
+    if (this.#lifted) callback();
+    else this.#waiting.push(callback);
+  }
+
+  #play() {
+    const bar = this.#el.querySelector('.curtain-line i');
+    const count = this.#el.querySelector('.curtain-count');
+    const photos = Array.from(document.querySelectorAll('.hero-card img'));
+    const parts = [document.fonts?.ready, ...photos.map(img => img.decode?.())].map(p => Promise.resolve(p));
+    let loaded = 0;
+    parts.forEach(part => part.catch(() => {}).then(() => { loaded += 1; }));
+
+    const started = performance.now();
+    let shown = 0;
+    const tick = now => {
+      if (this.#lifted) return;
+      const time = Math.max(0, now - started);
+      const goal = time > CurtainController.#LONGEST ? 1
+        : Math.min(loaded / parts.length, time / CurtainController.#SHORTEST);
+      shown += (goal - shown) * 0.16;
+      if (goal === 1 && shown > 0.985) shown = 1;
+      bar.style.transform = `scaleX(${shown.toFixed(4)})`;
+      count.textContent = String(Math.round(shown * 100));
+      if (shown === 1) this.#lift();
+      else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    // A hidden tab runs no frames; it must not come back to a closed curtain
+    setTimeout(() => this.#lift(), CurtainController.#LONGEST + 1200);
+  }
+
+  #lift() {
+    if (this.#lifted) return;
+    this.#lifted = true;
+    const timing = { duration: CurtainController.#LIFT, easing: 'cubic-bezier(0.76, 0, 0.24, 1)', fill: 'forwards' };
+    // The name sinks as the curtain rises, so the two part instead of sliding off together
+    this.#el.querySelector('.curtain-inner')?.animate(
+      [{ transform: 'none', opacity: 1 }, { transform: 'translateY(42vh)', opacity: 0 }], timing);
+    const rise = this.#el.animate([{ transform: 'none' }, { transform: 'translateY(-101%)' }], timing);
+    rise.onfinish = () => this.#el.remove();
+    this.#root.classList.replace('is-curtained', 'is-lifting');
+    setTimeout(() => this.#root.classList.remove('is-lifting'), CurtainController.#LIFT);
+    this.#waiting.splice(0).forEach(callback => callback());
+  }
+}
+
+
+// Lenis glides the page under a mouse wheel or trackpad and carries the nav links; the GSAP
+// ticker drives it, so scroll and scenes move on the same frame. Touch screens keep their own
+// scrolling (it is already smooth, and Lenis' listeners would only slow it), and so do reduced
+// motion and lite mode: there, to() uses the browser's own scrolling.
+class SmoothScroll {
+  #lenis = null;
+  #travelling = 0;
+
+  constructor(transitionCoordinator) {
+    const { Lenis, gsap, ScrollTrigger } = typeof window !== 'undefined' ? window : {};
+    if (typeof Lenis !== 'function' || !gsap || !ScrollTrigger || LITE_DEVICE
+      || transitionCoordinator?.prefersReducedMotion
+      || !window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+    this.#lenis = new Lenis({ lerp: 0.085, wheelMultiplier: 0.95, anchors: { lerp: 0.075 } });
+    this.#lenis.on('scroll', () => ScrollTrigger.update());
+    gsap.ticker.add(time => this.#lenis.raf(time * 1000));
+    gsap.ticker.lagSmoothing(0);
+  }
+
+  // True while the page is on its way to a chosen place, so scenes that answer to the
+  // visitor's own scrolling can hold still
+  get travelling() {
+    return Date.now() < this.#travelling;
+  }
+
+  // Brings an element's top to the top of the window, or its middle to the middle
+  to(el, { block = 'start', immediate = false } = {}) {
+    if (!el || typeof el.getBoundingClientRect !== 'function') return;
+    const rect = el.getBoundingClientRect();
+    const free = block === 'center' ? Math.max(0, (window.innerHeight - rect.height) / 2) : 0;
+    this.toY(Math.max(0, rect.top + (window.scrollY || 0) - free), immediate);
+  }
+
+  toY(top, immediate = false) {
+    this.#travelling = Date.now() + (immediate ? 300 : 2500);
+    const arrived = () => { this.#travelling = Date.now() + 80; };
+    if (this.#lenis) {
+      this.#lenis.scrollTo(top, { immediate, duration: 1.4, easing: t => 1 - (1 - t) ** 4, onComplete: arrived });
+      return;
+    }
+    if (typeof window.scrollTo !== 'function') return;
+    window.addEventListener('scrollend', arrived, { once: true });
+    window.scrollTo(immediate ? { top, behavior: 'instant' } : { top });
+  }
+}
+
+
 /* ── 6. GALLERY PRESENTER ── */
 
 // "Selected Works": the tabs pick a category and one shared view (#works-view: the stage, the
@@ -381,9 +504,11 @@ class GalleryPresenter {
   #lastIndex = new Map();
   #carousel = null;
   #rowFrame = 0;
+  #smoothScroll;
 
-  constructor(repository) {
+  constructor(repository, smoothScroll) {
     this.#repository  = repository;
+    this.#smoothScroll = smoothScroll;
     this.#galleryEl   = document.getElementById('gallery');
     this.#viewEl      = document.getElementById('works-view');
     this.#stageEl     = document.getElementById('works-stage');
@@ -480,9 +605,22 @@ class GalleryPresenter {
       return;
     }
     this.#carousel = carousel;
+    carousel.onPass = index => this.select(index, { move: false, announce: false });
     carousel.onSettle = index => this.select(index, { move: false });
     carousel.onLost = () => this.#fallBackToRow();
     carousel.open(this.#photos, this.#index);
+  }
+
+  // The page scrolled this far past the held frame (ScrollMotionController)
+  driveByScroll(delta) {
+    this.#carousel?.drive(delta);
+  }
+
+  #reveal(immediate = false) {
+    // While the frame can hold still, its start is the place to be: the whole view fits there
+    const held = document.documentElement.classList.contains('has-scenes') && this.#carouselView;
+    if (held) this.#smoothScroll?.to(this.#galleryEl, { immediate });
+    else this.#smoothScroll?.to(this.#viewEl?.parentElement, { block: 'center', immediate });
   }
 
   #fallBackToRow() {
@@ -490,6 +628,8 @@ class GalleryPresenter {
     this.#galleryEl?.classList.remove('has-carousel');
     this.#buildRow(this.#shownCategory, this.#photos);
     this.#scrollRowTo(this.#index, 'instant');
+    // The frame no longer holds still, so the page is shorter
+    window.ScrollTrigger?.refresh();
   }
 
   #showCategory(cat, index) {
@@ -654,7 +794,7 @@ class GalleryPresenter {
         const index = this.#findBySlug(cat, frame.dataset.slug);
         if (index === -1) return;
         this.switchTab(cat, false, index);
-        this.#viewEl?.parentElement?.scrollIntoView({ block: 'center' });
+        this.#reveal();
         this.#stageEl?.focus({ preventScroll: true });
       };
 
@@ -704,7 +844,7 @@ class GalleryPresenter {
       const index = this.#findBySlug(cat, slug);
       if (index === -1) continue;
       this.switchTab(cat, false, index);
-      this.#viewEl?.parentElement?.scrollIntoView({ block: 'center', behavior: 'instant' });
+      this.#reveal(true);
       return;
     }
   }
@@ -720,8 +860,10 @@ class TelemetryHudController {
   #bttBtn;
   #currentSectionId = null;
   #lastScrollY = 0;
+  #smoothScroll;
 
-  constructor() {
+  constructor(smoothScroll) {
+    this.#smoothScroll = smoothScroll;
     this.#navEl      = document.getElementById('navbar');
     this.#navLinks   = Array.from(document.querySelectorAll('.nav-link[data-section]'));
     this.#sections   = this.#navLinks
@@ -745,7 +887,7 @@ class TelemetryHudController {
       } else if (scrollY < this.#lastScrollY - 6 || scrollY <= 50) {
         this.#navEl.classList.remove('nav-hidden');
       }
-      // Lets the pinned gallery tabs sit at the very top while the nav is away
+      // Lets the reading line move up into the nav's place
       document.documentElement.classList.toggle('nav-away', this.#navEl.classList.contains('nav-hidden'));
     }
     if (this.#bttBtn) {
@@ -754,21 +896,25 @@ class TelemetryHudController {
     if (scrollY <= 80 && this.#currentSectionId !== 'hero') {
       this.#setActiveSection('hero');
     }
-    this.#lastScrollY = scrollY;
+    // A glide moves a few pixels per frame, so small steps add up until they mean something
+    if (Math.abs(scrollY - this.#lastScrollY) > 6) this.#lastScrollY = scrollY;
   }
 
   #setupScrollspy() {
     if (!this.#sections.length) return;
     if (typeof IntersectionObserver !== 'undefined') {
+      // The held hero stays put under About, so several sections can be in the band at once:
+      // the furthest one down the page is the one on top
+      const inBand = new Set();
       const observer = new IntersectionObserver((entries) => {
         entries.forEach(entry => {
-          if (entry.isIntersecting) {
-            this.#setActiveSection(entry.target.id);
-          }
+          if (entry.isIntersecting) inBand.add(entry.target);
+          else inBand.delete(entry.target);
         });
+        const top = this.#sections.filter(section => inBand.has(section)).pop();
+        if (top) this.#setActiveSection(top.id);
       }, {
-        rootMargin: '-20% 0px -60% 0px',
-        threshold: 0.1
+        rootMargin: '-20% 0px -60% 0px'
       });
       this.#sections.forEach(sec => observer.observe(sec));
     }
@@ -785,7 +931,7 @@ class TelemetryHudController {
   #bindScroll() {
     if (this.#bttBtn) {
       this.#bttBtn.addEventListener('click', () => {
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        this.#smoothScroll?.toY(0);
       });
     }
 
@@ -806,6 +952,7 @@ class TelemetryHudController {
 /* ── 8. EDITORIAL MONOGRAPH MOTION CONTROLLER ── */
 
 class EditorialMotionController {
+  #curtain;
   #aboutSection;
   #aboutWrap;
   #gallerySection;
@@ -814,7 +961,8 @@ class EditorialMotionController {
   #footerSection;
   #transitionCoordinator;
 
-  constructor(transitionCoordinator) {
+  constructor(transitionCoordinator, curtain) {
+    this.#curtain = curtain;
     this.#transitionCoordinator = transitionCoordinator;
     this.#aboutSection   = document.getElementById('about');
     this.#aboutWrap      = document.querySelector('.about-wrap');
@@ -981,7 +1129,7 @@ class EditorialMotionController {
     }
     // Every hero entrance keyframe has finished by then (the fan cards are placed by
     // HeroFanController and have none)
-    setTimeout(settle, 1650);
+    this.#curtain.whenLifting(() => setTimeout(settle, 1650));
   }
 }
 
@@ -1040,8 +1188,10 @@ class HeroFanController {
   #motif = null;
   #motifToken = 0;
   #scatter = 0;
+  #curtain;
 
-  constructor(transitionCoordinator) {
+  constructor(transitionCoordinator, curtain) {
+    this.#curtain = curtain;
     this.#transitionCoordinator = transitionCoordinator;
     this.#stage = document.querySelector('.hero-deck');
     if (!this.#stage || typeof requestAnimationFrame !== 'function') return;
@@ -1515,7 +1665,7 @@ class HeroFanController {
     const delay = typeof getComputedStyle === 'function'
       ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--motion-delay-deck')) || 380
       : 380;
-    setTimeout(() => {
+    this.#curtain.whenLifting(() => setTimeout(() => {
       if (typeof IntersectionObserver !== 'function') {
         this.#play();
         return;
@@ -1526,7 +1676,7 @@ class HeroFanController {
         this.#play();
       }, { rootMargin: `0px 0px -${100 - HeroFanController.#OPTIONS.viewportStart}% 0px` });
       observer.observe(this.#stage);
-    }, delay);
+    }, delay));
   }
 
   #watchSize() {
@@ -1638,37 +1788,66 @@ class HeroFanController {
 }
 
 
-/* ── 8c. SCROLL-LINKED MOTION (GSAP ScrollTrigger) ── */
+/* ── 8c. SCROLL SCENES (GSAP ScrollTrigger) ── */
 
-// The "scroll story" (owner request, 2026-11-30): moments tied to the scroll position itself
-// rather than to a timer. A bronze reading line tracks the page; the hero eases back and its
-// fan is thrown apart as the page leaves it; section headings rise letter by letter and the
-// About bio and closing tagline light up word by word as they arrive; the Coverage prices
-// count up once. GSAP is optional. Without it, or with reduced motion, the CSS versions stay
-// in charge (the reading line still tracks the page, without its glide).
+// The page as one continuous take (owner request, 2026-12-27: the cinematic-scroll-storytelling
+// skill at full strength). Every scene is tied to the scroll position and runs backwards too.
+//   Opening   the hero holds still, its lines leave upwards and its fan is thrown apart while
+//             About slides over it like a sheet
+//   Portrait  About holds still: the portrait straightens and settles, then the bio lights up
+//   Gallery   the frame holds still while the page scrolls the row of photos past
+//   Coverage  three cards stack; each one recedes as the next arrives, its price still showing
+//   Closing   the tagline comes forward word by word, then the button; the footer rises last
+// Holding still is plain CSS position: sticky under html.has-scenes, never a GSAP pin, so
+// nothing is re-parented and phones keep their native scrolling. Narrow or short windows drop
+// the opening, portrait and closing holds and keep the rest. Without GSAP, or with reduced
+// motion, html.has-scenes is never set and the page is an ordinary one.
 class ScrollMotionController {
+  static #WIDE = '(min-width: 960px) and (min-height: 640px)';
+  static #MOTION = '(prefers-reduced-motion: no-preference)';
+
   #gsap = (typeof window !== 'undefined' && window.gsap) || null;
   #heroFan;
+  #gallery;
+  #smoothScroll;
 
-  constructor(heroFan = null) {
+  // Called before first paint, so the taller scenes never make a loaded page jump
+  static prepare() {
+    const ready = typeof window !== 'undefined' && window.gsap && window.ScrollTrigger
+      && window.matchMedia(ScrollMotionController.#MOTION).matches;
+    if (ready) document.documentElement.classList.add('has-scenes');
+  }
+
+  constructor(heroFan = null, gallery = null, smoothScroll = null) {
     this.#heroFan = heroFan;
+    this.#gallery = gallery;
+    this.#smoothScroll = smoothScroll;
     const ScrollTrigger = typeof window !== 'undefined' ? window.ScrollTrigger : null;
     if (!this.#gsap || !ScrollTrigger) return;
     this.#gsap.registerPlugin(ScrollTrigger);
 
     this.#readingLine();
-    const media = this.#gsap.matchMedia();
-    // Wide screens only: on phones the deck sits below the text, so the hero is still
-    // being read while it scrolls and must not fade.
-    media.add('(prefers-reduced-motion: no-preference) and (min-width: 960px)', () => this.#heroExit());
-    media.add('(prefers-reduced-motion: no-preference)', () => {
-      this.#fanScatter();
-      this.#headingRise();
-      const undoBio = this.#wordReveal(document.querySelector('.about-bio'), document.querySelector('.about-wrap'), 'clamp(top 88%)', 'clamp(top 52%)');
-      const undoClosing = this.#wordReveal(document.querySelector('#closing .closing-line'), document.getElementById('closing'), 'clamp(top 88%)', 'clamp(top 48%)');
-      this.#priceCount();
-      return () => { undoBio?.(); undoClosing?.(); };
+    this.#gsap.matchMedia().add({
+      wide: `${ScrollMotionController.#MOTION} and ${ScrollMotionController.#WIDE}`,
+      moving: ScrollMotionController.#MOTION,
+    }, context => {
+      const { wide, moving } = context.conditions;
+      if (!moving) return undefined;
+      document.documentElement.classList.add('has-scenes');
+      const undo = [
+        wide ? this.#opening() : this.#fanScatter(),
+        wide ? this.#portrait() : this.#portraitDrift(),
+        this.#galleryRun(),
+        this.#coverage(),
+        wide ? this.#closing() : this.#closingWords(),
+        this.#footerRise(),
+      ];
+      return () => {
+        document.documentElement.classList.remove('has-scenes');
+        undo.forEach(fn => fn?.());
+      };
     });
+    document.fonts?.ready?.then(() => ScrollTrigger.refresh());
   }
 
   // A 2px bronze line across the top of the window, as long as the page read so far. It sits
@@ -1694,18 +1873,36 @@ class ScrollMotionController {
     });
   }
 
-  #heroExit() {
-    const inner = document.querySelector('#hero .hero-inner');
-    if (!inner) return;
-    this.#gsap.to(inner, {
-      y: -56,
-      opacity: 0.15,
-      ease: 'none',
-      scrollTrigger: { trigger: '#hero', start: 'top top', end: 'bottom top', scrub: true }
+  // ── Opening ──
+
+  #opening() {
+    const about = document.getElementById('about');
+    const hero = document.getElementById('hero');
+    if (!about || !hero) return undefined;
+    const q = this.#gsap.utils.selector(hero);
+    const timeline = this.#gsap.timeline({
+      defaults: { ease: 'none' },
+      scrollTrigger: {
+        trigger: about, start: 'top bottom+=60%', end: 'top 8%', scrub: 0.8,
+        onUpdate: self => this.#heroFan?.setScatter?.(self.progress),
+      }
     });
+    timeline
+      .to(q('.hero-scroll-hint'), { opacity: 0, duration: 0.12 }, 0)
+      // From the top line down, so nothing slides over what is still there. The title's box is
+      // a mask: its letters leave through the top edge one by one.
+      .to(q('.hero-title .bm-char'), { yPercent: -125, duration: 0.18, stagger: 0.012, ease: 'power2.in' }, 0.02)
+      .to(q('.hero-tagline'), { y: -70, opacity: 0, duration: 0.2 }, 0.16)
+      .to(q('.hero-categories'), { y: -80, opacity: 0, duration: 0.2 }, 0.24)
+      .to(q('.hero-cta-group'), { y: -90, opacity: 0, duration: 0.2 }, 0.32)
+      .to(q('.memory-motif'), { opacity: 0, duration: 0.15 }, 0.1)
+      .to(q('.hero-glow'), { scale: 1.5, opacity: 0, duration: 0.6 }, 0.3)
+      .to(q('.hero-showcase'), { scale: 0.86, y: 40, duration: 0.6 }, 0.4);
+    return () => this.#heroFan?.setScatter?.(0);
   }
 
-  // HeroFanController owns the cards' transforms, so the scroll only hands it an amount
+  // Narrow windows: the hero scrolls away normally and only its fan opens.
+  // HeroFanController owns the cards' transforms, so the scroll only hands it an amount.
   #fanScatter() {
     const stage = document.querySelector('.hero-deck');
     if (!stage || !this.#heroFan?.setScatter) return undefined;
@@ -1719,28 +1916,184 @@ class ScrollMotionController {
     return () => { trigger.kill(); this.#heroFan.setScatter(0); };
   }
 
-  // The headings' characters are already split (EditorialMotionController); here they rise
-  // into place with the scroll instead of on a timer
-  #headingRise() {
-    const hosts = [
-      [document.querySelector('.about-wrap'), document.querySelector('.about-text .section-title')],
-      [document.getElementById('gallery'), document.querySelector('#gallery .section-title')],
-      [document.getElementById('packages'), document.querySelector('#packages .section-title')],
-    ];
-    const undo = [];
-    hosts.forEach(([host, title]) => {
-      const chars = title ? Array.from(title.querySelectorAll('.bm-char')) : [];
-      if (!host || !chars.length) return;
-      host.classList.add('has-title-scrub');
-      this.#gsap.fromTo(chars,
-        { yPercent: 70, rotationX: -70, opacity: 0, transformPerspective: 600 },
-        {
-          yPercent: 0, rotationX: 0, opacity: 1, ease: 'power2.out', stagger: 0.06,
-          scrollTrigger: { trigger: title, start: 'clamp(top 94%)', end: 'clamp(top 64%)', scrub: 0.5 }
-        });
-      undo.push(() => host.classList.remove('has-title-scrub'));
+  // ── Portrait ──
+
+  #portrait() {
+    const about = document.getElementById('about');
+    const wrap = about?.querySelector('.about-wrap');
+    if (!wrap) return undefined;
+    const q = this.#gsap.utils.selector(about);
+    const bio = q('.about-bio')[0];
+    const words = this.#splitWords(bio);
+    const undo = this.#takeOver(wrap, 'has-scrub', 'has-title-scrub');
+
+    // Arriving: the print rises, turns upright and stops leaning towards you
+    this.#gsap.timeline({
+      defaults: { ease: 'none' },
+      scrollTrigger: { trigger: about, start: 'top 85%', end: 'top top', scrub: 1 }
+    })
+      .fromTo(q('.about-img'), { y: 150, rotation: -7, scale: 1.14 }, { y: 0, rotation: -1.5, scale: 1.04 })
+      .fromTo(q('.about-img img'), { scale: 1.3 }, { scale: 1.1 }, 0);
+
+    // Holding: it settles flat and uncropped while the words are read
+    this.#gsap.timeline({
+      defaults: { ease: 'none' },
+      scrollTrigger: { trigger: about, start: 'top top', end: 'bottom bottom', scrub: 1 }
+    })
+      .to(q('.about-img'), { rotation: 0, scale: 1, duration: 0.45 }, 0)
+      .to(q('.about-img img'), { scale: 1, duration: 0.45 }, 0)
+      .fromTo(q('.section-title .bm-char'), ScrollMotionController.#LETTER_DOWN,
+        { ...ScrollMotionController.#LETTER_UP, duration: 0.14, stagger: 0.012 }, 0)
+      .fromTo(q('.about-role'), { y: 24, opacity: 0 }, { y: 0, opacity: 1, duration: 0.12 }, 0.18)
+      .fromTo(words, { opacity: 0.14 }, { opacity: 1, duration: 0.08, stagger: 0.02 }, 0.26)
+      .fromTo(q('.about-bio .bm-hl.under i'), { scaleX: 0 }, { scaleX: 1, duration: 0.12 }, '>-0.04')
+      .to({}, { duration: 0.12 });
+    return undo;
+  }
+
+  #portraitDrift() {
+    const about = document.getElementById('about');
+    const wrap = about?.querySelector('.about-wrap');
+    if (!wrap) return undefined;
+    this.#gsap.fromTo(about.querySelector('.about-img'), { y: 60, rotation: -3 }, {
+      y: 0, rotation: 0, ease: 'none',
+      scrollTrigger: { trigger: wrap, start: 'top bottom', end: 'top 35%', scrub: 0.6 }
     });
-    return () => undo.forEach(fn => fn());
+    this.#gsap.fromTo(about.querySelector('.about-img img'), { scale: 1.18 }, {
+      scale: 1, ease: 'none',
+      scrollTrigger: { trigger: wrap, start: 'top bottom', end: 'top 15%', scrub: 0.6 }
+    });
+    const undoTitle = this.#letters(wrap, about.querySelector('.section-title'));
+    const undoBio = this.#wordReveal(about.querySelector('.about-bio'), wrap, 'clamp(top 88%)', 'clamp(top 52%)');
+    return () => { undoTitle?.(); undoBio?.(); };
+  }
+
+  // ── Gallery ──
+
+  // Every pixel the page scrolls past the frame moves the row, both ways. The visitor can
+  // still drag, swipe or use the arrows at any moment; the row carries on from there.
+  #galleryRun() {
+    const section = document.getElementById('gallery');
+    const frame = section?.querySelector('.gallery-frame');
+    const title = section?.querySelector('.section-title');
+    if (!frame) return undefined;
+    let last = null;
+    const run = window.ScrollTrigger.create({
+      trigger: section, start: 'top top', end: 'bottom 55%',
+      onUpdate: self => {
+        const y = self.scroll();
+        const delta = last === null ? 0 : y - last;
+        last = y;
+        if (delta && !this.#smoothScroll?.travelling) this.#gallery?.driveByScroll?.(delta);
+      },
+      onToggle: self => { last = self.isActive ? self.scroll() : null; }
+    });
+    const undoTitle = this.#letters(section, title);
+    this.#gsap.fromTo(title, { scale: 1.7, transformOrigin: '50% 100%' }, {
+      scale: 1, ease: 'none',
+      scrollTrigger: { trigger: section, start: 'top 90%', end: 'top 12%', scrub: 0.8 }
+    });
+    // Leaving: the frame falls back as Coverage comes up
+    this.#gsap.fromTo(frame, { scale: 1, opacity: 1 }, {
+      scale: 0.93, opacity: 0.25, transformOrigin: '50% 100%', ease: 'none', immediateRender: false,
+      scrollTrigger: { trigger: section, start: 'bottom 88%', end: 'bottom 12%', scrub: true }
+    });
+    return () => { run.kill(); undoTitle?.(); };
+  }
+
+  // ── Coverage ──
+
+  #coverage() {
+    const section = document.getElementById('packages');
+    if (!section) return undefined;
+    const undoTitle = this.#letters(section, section.querySelector('.section-title'));
+    const cards = Array.from(section.querySelectorAll('.packages-grid > *'));
+    cards.forEach((card, i) => {
+      const next = cards[i + 1];
+      if (next) {
+        // Prices must stay readable, so a covered card only shrinks; it never fades
+        this.#gsap.to(card, {
+          scale: 0.92 + i * 0.03, ease: 'none',
+          scrollTrigger: { trigger: next, start: 'top 92%', end: 'top 30%', scrub: true }
+        });
+      }
+      const lines = card.querySelectorAll('li');
+      this.#riseIn(lines, card, 'top 72%');
+    });
+    this.#priceCount();
+    return undoTitle;
+  }
+
+  // ── Closing ──
+
+  #closing() {
+    const section = document.getElementById('closing');
+    const line = section?.querySelector('.closing-line');
+    if (!line) return undefined;
+    const q = this.#gsap.utils.selector(section);
+    const words = this.#splitWords(line);
+    const undo = this.#takeOver(section, 'has-scrub');
+    this.#gsap.fromTo(q('.closing-band'), { y: 140 }, {
+      y: 0, ease: 'none', scrollTrigger: { trigger: section, start: 'top bottom', end: 'top top', scrub: 0.8 }
+    });
+    this.#gsap.timeline({
+      defaults: { ease: 'none' },
+      scrollTrigger: { trigger: section, start: 'top 45%', end: 'bottom bottom', scrub: 0.8 }
+    })
+      .fromTo(line, { scale: 0.72 }, { scale: 1, duration: 0.7 }, 0)
+      .fromTo(words, { opacity: 0.1 }, { opacity: 1, duration: 0.14, stagger: 0.05 }, 0.04)
+      .fromTo(q('.closing-line .bm-hl.under i'), { scaleX: 0 }, { scaleX: 1, duration: 0.14 }, '>-0.06')
+      .fromTo(q('.closing-cta, .closing-note'), { y: 40, opacity: 0 }, { y: 0, opacity: 1, duration: 0.14, stagger: 0.05 }, '>-0.1')
+      .to({}, { duration: 0.08 });
+    return undo;
+  }
+
+  #closingWords() {
+    const section = document.getElementById('closing');
+    return this.#wordReveal(section?.querySelector('.closing-line'), section, 'clamp(top 88%)', 'clamp(top 48%)');
+  }
+
+  #footerRise() {
+    const footer = document.getElementById('footer');
+    const inner = footer?.querySelector('.footer-colophon');
+    if (!inner) return;
+    this.#gsap.fromTo(inner, { y: -90, opacity: 0.2 }, {
+      y: 0, opacity: 1, ease: 'none',
+      scrollTrigger: { trigger: footer, start: 'top bottom', end: 'clamp(bottom bottom)', scrub: true }
+    });
+  }
+
+  // ── Shared pieces ──
+
+  static #LETTER_DOWN = Object.freeze({ yPercent: 70, rotationX: -70, opacity: 0, transformPerspective: 600 });
+  static #LETTER_UP = Object.freeze({ yPercent: 0, rotationX: 0, opacity: 1 });
+
+  // Turns off the timed CSS entrance of whatever a scene animates itself
+  #takeOver(host, ...classes) {
+    host.classList.add(...classes);
+    return () => host.classList.remove(...classes);
+  }
+
+  // A heading's letters (split by EditorialMotionController) rise into place with the scroll
+  #letters(host, title) {
+    const chars = title ? title.querySelectorAll('.bm-char') : [];
+    if (!host || !chars.length) return undefined;
+    this.#gsap.fromTo(chars, ScrollMotionController.#LETTER_DOWN, {
+      ...ScrollMotionController.#LETTER_UP, ease: 'power2.out', stagger: 0.06,
+      scrollTrigger: { trigger: title, start: 'clamp(top 94%)', end: 'clamp(top 64%)', scrub: 0.5 }
+    });
+    return this.#takeOver(host, 'has-title-scrub');
+  }
+
+  // Lines rise out of a blur, once. The blur is short and small, and lite mode goes without.
+  #riseIn(targets, trigger, start) {
+    if (!targets.length) return;
+    const blur = LITE_DEVICE ? {} : { filter: 'blur(8px)' };
+    this.#gsap.fromTo(targets, { y: 30, opacity: 0, ...blur }, {
+      y: 0, opacity: 1, ...(LITE_DEVICE ? {} : { filter: 'blur(0px)' }),
+      duration: 0.95, ease: 'power4.out', stagger: 0.08, clearProps: 'filter,transform,opacity',
+      scrollTrigger: { trigger, start, once: true }
+    });
   }
 
   // Word by word, then the bronze underline under the highlighted phrase
@@ -1748,8 +2101,7 @@ class ScrollMotionController {
     if (!line || !host) return undefined;
     const units = this.#splitWords(line);
     const underline = line.querySelector('.bm-hl.under i');
-    host.classList.add('has-scrub');
-
+    const undo = this.#takeOver(host, 'has-scrub');
     const timeline = this.#gsap.timeline({
       defaults: { ease: 'none' },
       // clamp(): near the ends of the page the range must finish within the scroll that exists
@@ -1757,9 +2109,7 @@ class ScrollMotionController {
     });
     timeline.fromTo(units, { opacity: 0.16 }, { opacity: 1, duration: 0.3, stagger: 0.08 });
     if (underline) timeline.fromTo(underline, { scaleX: 0 }, { scaleX: 1, duration: 0.35 }, '>-0.15');
-
-    // matchMedia reverts the tweens; this hands the line back to the CSS entrance
-    return () => host.classList.remove('has-scrub');
+    return undo;
   }
 
   // React Bits' Count Up, once: each price runs up from zero as the Coverage cards rise
@@ -2714,7 +3064,8 @@ class SpotlightCardController {
 // the edge of an invisible lens the row bends away (the "liquid" preset). GalleryPresenter
 // owns which photo is current, the caption, the counter, the keys and the arrows; dragging,
 // flicking, scrolling sideways or clicking a side photo moves the row, which then reports the
-// photo it lands on. Vertical scrolling and vertical swipes always belong to the page.
+// photo it lands on. Vertical scrolling and vertical swipes always belong to the page; the
+// scroll scenes pass some of that on through drive().
 // Clicking the centred photo enlarges it inside the stage (the others part and the bend
 // melts); Escape or another click lowers it. Changes from the original: photos are never
 // cropped (no 8% overscan, no in-card parallax), the "bloom" intro waits until the stage is
@@ -2740,6 +3091,7 @@ class WorksCarousel {
     cardHeight: 0.76,   // share of the stage height; the rest is room for the bend
     radius: 4,          // --radius-photo
     introSeconds: 1.6,  // "bloom"
+    scrollRatio: 1.15,  // row px per page px, for a window as wide as it is tall
   });
   // The canvas reaches past the stage by this much (.works-canvas uses the same numbers), so a
   // bent photo is never cut off flat and the glass never samples beyond the drawn scene
@@ -2886,6 +3238,10 @@ void main() {
   #goal = 0;
   #mode = 'spring';
   #wheelAt = 0;
+  // Page-driven travel: where the row would be without snapping (null when something else
+  // moved it), and which way the page was going
+  #carry = null;
+  #lean = 0;
   #raf = 0;
   #last = 0;
   #dirty = true;
@@ -2904,6 +3260,7 @@ void main() {
   #lastPos = 0;
   #lensBase = 0;
   #hiSlot = null;
+  #handover = Promise.resolve();
   #instances = [];
   #hover = '';
   #focus = { index: -1, t: 0, v: 0, target: 0 };
@@ -2913,6 +3270,7 @@ void main() {
     dragging: false, dragged: false, touch: false, samples: [],
   };
 
+  onPass = null;       // (index) => void: another photo is passing the middle
   onSettle = null;     // (index) => void: the row came to rest on another photo
   onLost = null;       // () => void: the GPU context went away
 
@@ -3052,15 +3410,16 @@ void main() {
     const image = new Image();
     slot.image = image;
     image.decoding = 'async';
-    image.onload = () => {
+    image.onload = () => this.#whenDecoded(image, picture => {
       if (!this.#slots.includes(slot) || !this.#gl) return;
-      slot.grid = image;
+      slot.grid = image; // the browser may drop its decoded copy; a bitmap would stay in memory
       slot.aspect = (image.naturalWidth || 1) / (image.naturalHeight || 1);
-      slot.color = this.#averageColor(image);
-      this.#upload(slot.texture, image);
+      slot.color = this.#averageColor(picture);
+      this.#upload(slot.texture, picture);
+      picture.close?.();
       slot.loaded = true;
       this.#start();
-    };
+    });
     image.onerror = () => {
       // The small derivative is missing: use the full WebP once
       if (!slot.failed && image.src.indexOf('.grid.webp') !== -1 && asset.webpSrc) {
@@ -3073,6 +3432,20 @@ void main() {
       this.#start();
     };
     return slot;
+  }
+
+  // Decodes off the main thread, then hands photos over one per frame: nine arriving at once
+  // froze a slow phone for a moment just as the gallery came into view
+  #whenDecoded(image, use) {
+    const decoded = typeof createImageBitmap === 'function'
+      ? createImageBitmap(image).catch(() => image)
+      : Promise.resolve(image);
+    this.#handover = Promise.all([decoded, this.#handover]).then(([picture]) => new Promise(done => {
+      requestAnimationFrame(() => {
+        use(picture);
+        done();
+      });
+    }));
   }
 
   #loadAround(index) {
@@ -3139,6 +3512,9 @@ void main() {
     if (!slot.loaded) return;
     if (slot.full) {
       this.#upload(slot.texture, slot.full);
+      // About 11 MB decoded; the file itself stays in the browser's cache for the next visit
+      slot.full.close?.();
+      slot.full = null;
       this.#hiSlot = slot;
       return;
     }
@@ -3146,12 +3522,16 @@ void main() {
     slot.fullLoading = true;
     const image = new Image();
     image.decoding = 'async';
-    image.onload = () => {
+    image.onload = () => this.#whenDecoded(image, picture => {
       slot.fullLoading = false;
-      if (!this.#slots.includes(slot) || !this.#gl) return;
-      slot.full = image;
-      if (this.#activeIndex === slot.index && this.#settled) this.#sharpen(slot.index);
-    };
+      const wanted = this.#gl && this.#slots.includes(slot) && this.#activeIndex === slot.index;
+      if (!wanted) {
+        picture.close?.();
+        return;
+      }
+      slot.full = picture;
+      if (this.#settled) this.#sharpen(slot.index);
+    });
     image.onerror = () => { slot.fullLoading = false; };
     image.src = slot.asset.webpSrc;
   }
@@ -3180,6 +3560,7 @@ void main() {
   // Another photo was chosen (arrows, keys, a hero card, a link)
   show(index) {
     if (!this.#gl || !this.#open || index < 0 || index >= this.#slots.length) return;
+    this.#carry = null;
     this.#reported = index;
     this.#loadAround(index);
     this.closeFocus();
@@ -3193,6 +3574,22 @@ void main() {
       this.#mode = 'spring';
     }
     this.#dirty = true;
+    this.#start();
+  }
+
+  // The page scrolled `delta` px past the held stage. A full run of the frame carries the row
+  // about two and a half windows sideways, whatever the screen.
+  drive(delta) {
+    if (!this.#gl || !this.#open || !this.#inView || !this.#layout || this.#pointer.dragging) return;
+    this.closeFocus();
+    // Carry on from the unsnapped position: otherwise short scrolls with a pause between them
+    // would each snap back and the row would never get anywhere
+    const travel = delta * WorksCarousel.#OPTIONS.scrollRatio * Math.max(0.8, this.#view.stageW / window.innerHeight);
+    this.#carry = (this.#carry ?? this.#goal) + travel;
+    this.#lean = Math.sign(delta);
+    this.#goal = this.#carry;
+    this.#mode = 'wheel';
+    this.#wheelAt = performance.now();
     this.#start();
   }
 
@@ -3226,6 +3623,7 @@ void main() {
   }
 
   #jumpTo(index) {
+    this.#carry = null;
     this.#pendingIndex = index;
     this.#resnap = true;
   }
@@ -3407,6 +3805,7 @@ void main() {
     p.x = x;
     p.y = y;
     p.startPos = this.#pos;
+    this.#carry = null;
     p.dragging = false;
     p.dragged = false;
     p.samples = [{ x, t: e.timeStamp }];
@@ -3521,6 +3920,8 @@ void main() {
     if (!sideways && !e.shiftKey) return;
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.#view.stageW : 1;
     e.preventDefault();
+    e.stopPropagation(); // not Lenis' business
+    this.#carry = null;
     this.#skipIntro();
     if (this.closeFocus()) return;
     const delta = Math.max(-120, Math.min(120, (sideways ? e.deltaX : e.deltaY) * unit));
@@ -3619,6 +4020,7 @@ void main() {
       // A photo finished loading and changed its width: keep the same photo centred
       this.#pos = this.#remap(this.#layout, m, this.#pos);
       this.#goal = this.#remap(this.#layout, m, this.#goal);
+      if (this.#carry !== null) this.#carry = this.#remap(this.#layout, m, this.#carry);
       this.#pointer.startPos = this.#pos + (this.#pointer.x - this.#pointer.startX);
       this.#lastPos = this.#pos;
       animating = true;
@@ -3646,7 +4048,8 @@ void main() {
     }
 
     if (this.#mode === 'wheel' && now - this.#wheelAt > 150) {
-      this.#goal = this.#snapPoint(m, this.#goal);
+      const lean = this.#carry === null ? 0 : this.#lean * m.widths[this.#nearest(m, this.#goal)] * 0.2;
+      this.#goal = this.#snapPoint(m, this.#goal + lean);
       this.#mode = 'spring';
     }
     if (!this.#pointer.dragging) {
@@ -3677,12 +4080,16 @@ void main() {
       const shift = Math.round(this.#pos / m.loop) * m.loop;
       this.#pos -= shift;
       this.#goal -= shift;
+      if (this.#carry !== null) this.#carry -= shift;
       this.#pointer.startPos -= shift;
       this.#lastPos -= shift;
     }
 
     const nearest = this.#nearest(m, this.#pos);
-    if (nearest !== this.#activeIndex) this.#loadAround(nearest);
+    if (nearest !== this.#activeIndex) {
+      this.#loadAround(nearest);
+      if (this.#mode === 'wheel' || this.#carry !== null || this.#pointer.dragging) this.onPass?.(nearest);
+    }
     this.#activeIndex = nearest;
     if (this.#settled && intro.done) {
       if (this.#activeIndex !== this.#reported) {
@@ -3864,8 +4271,8 @@ void main() {
 // blend; the owner set opacity 0.10 and 30 fps. The component moves its tile by rewriting
 // background-position; here the CSS keyframe filmGrainShift moves each layer by transform,
 // so nothing repaints. The grain sits behind the page, never over a photograph, so overlay
-// mixes it only with the page fill. Hosts: the fixed .grain behind the page, plus the nav
-// and the footer, whose solid fills would otherwise hide it. Reduced motion: still grain,
+// mixes it only with the page fill. Hosts: the fixed .grain behind the page, plus the nav,
+// About while it is a sheet over the hero, and the footer: their solid fills would hide it. Reduced motion: still grain,
 // like the component's fps 0. Not ported: dust, scratches, scanlines, flicker, coloured grain (all
 // off in the Film preset).
 class FilmGrainController {
@@ -3876,7 +4283,7 @@ class FilmGrainController {
     seed: 1013904223,
   });
 
-  static #HOSTS = ['.grain', '#navbar', '#footer'];
+  static #HOSTS = ['.grain', '#navbar', '.about-wrap', '#footer'];
 
   constructor() {
     const tile = FilmGrainController.#paintTile();
@@ -4063,10 +4470,13 @@ class VelocityBandController {
 const repository            = new PortfolioRepository(photoData, CATS);
 const transitionCoordinator = new ViewTransitionCoordinator();
 const themeManager          = new ThemeManager(transitionCoordinator);
-const galleryPresenter      = new GalleryPresenter(repository);
-const telemetryHud          = new TelemetryHudController();
-const editorialMotion       = new EditorialMotionController(transitionCoordinator);
-const heroFan               = new HeroFanController(transitionCoordinator);
+ScrollMotionController.prepare();
+const curtain               = new CurtainController();
+const smoothScroll          = new SmoothScroll(transitionCoordinator);
+const galleryPresenter      = new GalleryPresenter(repository, smoothScroll);
+const telemetryHud          = new TelemetryHudController(smoothScroll);
+const editorialMotion       = new EditorialMotionController(transitionCoordinator, curtain);
+const heroFan               = new HeroFanController(transitionCoordinator, curtain);
 const jellyTabs             = new JellyTabsController(transitionCoordinator);
 
 // Scroll motion and the decorative layers start after the first paint, one per idle moment,
@@ -4078,7 +4488,7 @@ const whenIdle = typeof requestIdleCallback === 'function'
   : task => setTimeout(task, 50);
 const deferredStart = [
   () => galleryPresenter.attachCarousel(new WorksCarousel(document.getElementById('works-stage'), transitionCoordinator)),
-  () => new ScrollMotionController(heroFan),
+  () => new ScrollMotionController(heroFan, galleryPresenter, smoothScroll),
   () => new FilmGrainController(),
   () => LITE_DEVICE || new SpecularEdgeController(transitionCoordinator),
   () => new SpotlightCardController(transitionCoordinator),

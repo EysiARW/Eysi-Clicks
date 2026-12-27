@@ -14,6 +14,8 @@
   <script>try{if(localStorage.getItem('eysiclicks-theme')==='dark'){document.documentElement.setAttribute('data-theme','dark');document.getElementById('meta-theme-color').setAttribute('content','#0a0a0b');}}catch(e){}</script>
   <!-- Lite mode for phones with 2 GB of memory or less, very few cores, or data saver on, decided before first paint: the grain holds still and the heaviest decorations stay off (LITE_DEVICE in app.js). -->
   <script>try{var n=navigator,c=n.connection,m=n.deviceMemory,h=n.hardwareConcurrency;if((c&&c.saveData)||(m&&m<=2)||(h&&h<=2)||matchMedia('(prefers-reduced-data: reduce)').matches){document.documentElement.classList.add('is-lite');}}catch(e){}</script>
+  <!-- The opening curtain plays once per visit. Never for reduced motion, lite mode, or a link straight to a photo or section (CurtainController in app.js lifts it; CSS lifts it after 5 s if the script never runs). -->
+  <script>try{var d=document.documentElement;if(!d.classList.contains('is-lite')&&!location.hash&&!matchMedia('(prefers-reduced-motion: reduce)').matches&&!sessionStorage.getItem('eysiclicks-curtain')){sessionStorage.setItem('eysiclicks-curtain','1');d.classList.add('is-curtained');}}catch(e){}</script>
 
   <!-- Open Graph / Facebook -->
   <meta property="og:type" content="website">
@@ -101,6 +103,14 @@
 
   <a href="#gallery" class="skip-link">Skip to Gallery</a>
 
+  <div class="curtain" aria-hidden="true">
+    <div class="curtain-inner">
+      <p class="curtain-name"><span><b>EYSI</b></span> <span><b>CLICKS</b></span></p>
+      <div class="curtain-line"><i></i></div>
+      <p class="curtain-count">0</p>
+    </div>
+  </div>
+
   <div class="grain" aria-hidden="true"></div>
 
   <nav id="navbar" aria-label="Primary">
@@ -135,6 +145,9 @@
 
 
   <main>
+
+  <!-- Opening act: on wide windows the hero holds still while About slides over it like a sheet -->
+  <div class="act-opening">
 
   <section id="hero">
 
@@ -251,8 +264,12 @@
 
   </section>
 
+  </div>
+
 
   <section id="gallery" class="page-section">
+    <!-- The frame holds still while the page scrolls the row of photos past -->
+    <div class="gallery-frame">
 
     <div class="section-header">
       <h2 class="section-title" id="gallery-heading" tabindex="-1">Selected Works</h2>
@@ -423,6 +440,7 @@
         </figure>
       </div>
     </div>
+    </div>
   </section>
 
   <section id="packages" class="page-section" aria-labelledby="packages-heading">
@@ -448,22 +466,23 @@
           <li>1 video highlight</li>
         </ul>
       </article>
-    </div>
 
-    <div class="packages-shared">
-      <h3 class="packages-shared-title">Both packages include</h3>
-      <ul class="packages-shared-list">
-        <li>Full coverage</li>
-        <li>Unlimited photos</li>
-        <li>Delivered in 7 to 10 days via Google Drive</li>
-        <li>Edited files only, no RAW files</li>
-      </ul>
+      <div class="packages-shared">
+        <h3 class="packages-shared-title">Both packages include</h3>
+        <ul class="packages-shared-list">
+          <li>Full coverage</li>
+          <li>Unlimited photos</li>
+          <li>Delivered in 7 to 10 days via Google Drive</li>
+          <li>Edited files only, no RAW files</li>
+        </ul>
+      </div>
     </div>
 
   </section>
 
   <!-- Closing beat: the tagline returns with the one way to book -->
   <section id="closing" aria-label="Work with EYSI CLICKS">
+    <div class="closing-frame">
     <div class="closing-band" aria-hidden="true">
       <div class="closing-band-track"><span class="closing-band-item">Pre-Debut<i>·</i>Events<i>·</i>Institutional<i>·</i></span></div>
     </div>
@@ -477,6 +496,7 @@
       </a>
     </div>
     <p class="closing-note">Opens the EYSI CLICKS Facebook Page</p>
+    </div>
   </section>
 
   <!-- Screen reader live announcement region for gallery state changes -->
@@ -513,6 +533,8 @@
   <!-- GSAP (self-hosted, free "no charge" licence). app.js works without it. -->
   <script defer src="vendor/gsap/gsap.min.js"></script>
   <script defer src="vendor/gsap/ScrollTrigger.min.js"></script>
+  <!-- Lenis (self-hosted, MIT): smooth wheel scrolling for mouse and trackpad. Also optional. -->
+  <script defer src="vendor/lenis/lenis.min.js"></script>
   <script defer src="app.js"></script>
 
 </body>
