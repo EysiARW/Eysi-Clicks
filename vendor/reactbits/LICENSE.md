@@ -33,8 +33,7 @@ variants, https://reactbits.dev):
 - SpecularLight and SpecularEdgeController (section 8d), from "SpecularButton"
 - JellyTabsController (section 8e), from "JellyRadio"
 - SpotlightCardController (section 8f), from "Spotlight Card"
-- LightboxGrainController (section 8g), from "Grainient"
-- LightboxCarousel (section 8h), from "FlexCarousel" (ported to WebGL2 without the ogl library)
+- WorksCarousel (section 8h), from "FlexCarousel" (ported to WebGL2 without the ogl library)
 - FilmGrainController (section 8i), from "Noise"
 - VelocityBandController (section 8j), from "Scroll Velocity"
 - ScrollMotionController#priceCount (section 8c), from "Count Up"; #wordReveal, from "Scroll Reveal"

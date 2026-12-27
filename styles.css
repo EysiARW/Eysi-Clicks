@@ -8,9 +8,8 @@
      5.  Hero Section & Fanned Deck Showcase
      6.  About Section (#about)
      7.  Gallery Section & Category Controls
-     8.  Category Panels & Story Grids
-     9.  Contact Sheet Proof Cards & Museum Matting
-    10.  Darkroom Lightbox, Coverage Packages (#packages) & Closing (#closing)
+     8.  Selected Works Carousel & Plain Strip
+    10.  Coverage Packages (#packages) & Closing (#closing)
     11.  Colophon Footer & Return-to-Top Control
     12.  View Transitions, Keyframes, Responsive Rules & Reduced Motion
    ============================================================ */
@@ -251,8 +250,8 @@ html {
   scroll-padding-top: calc(var(--header-height) + 1.25rem);
 }
 
-/* Safari before 16 has no overflow: clip; hidden on the root only (on body it would break
-   the sticky category bar) keeps wide decorations from scrolling the page sideways */
+/* Safari before 16 has no overflow: clip; hidden on the root only (on body it would make
+   a second scroll area) keeps wide decorations from scrolling the page sideways */
 @supports not (overflow: clip) {
   html { overflow-x: hidden; }
   .hero-deck { overflow: hidden; }
@@ -307,8 +306,8 @@ main {
 
 /* Behind the whole page, never over a photograph. Without JavaScript (and on 404.html)
    .grain is a still SVG grain. FilmGrainController (section 8i of app.js) turns it into
-   living film grain and adds the same layer to the surfaces that cover it: the nav, the
-   pinned category bar and the footer. Each .film-grain-layer is one tile larger than its
+   living film grain and adds the same layer to the surfaces that cover it: the nav
+   and the footer. Each .film-grain-layer is one tile larger than its
    box and jumps to a new offset 30 times a second, so only its transform changes. */
 .grain {
   position: fixed;
@@ -327,7 +326,7 @@ html[data-theme="dark"] .grain {
 
 /* Each box that holds a layer is a group of its own (strict containment, or z-index) and
    is filled with the colour it sits on, so the overlay always mixes with a solid page
-   colour: the same grain on the page, the nav, the pinned bar and the footer */
+   colour: the same grain on the page, the nav and the footer */
 html.has-film-grain .grain {
   opacity: 1;
   background: var(--bg);
@@ -386,26 +385,6 @@ nav.is-scrolled > .film-grain {
 /* Lite mode (low-memory phones, data saver): the same grain, holding still */
 html.is-lite .film-grain-layer {
   animation: none;
-}
-
-/* The pinned category bar spans the window; on phones it is not pinned and has no fill */
-.gallery-controls > .film-grain {
-  display: none;
-}
-
-@media (min-width: 768px) {
-  .gallery-controls > .film-grain {
-    display: block;
-    left: 50%;
-    right: auto;
-    width: 100vw;
-    transform: translateX(-50%);
-  }
-}
-
-/* The photo viewer covers the page and has its own grain */
-html:has(#lightbox.open) .film-grain-layer {
-  animation-play-state: paused;
 }
 
 @keyframes filmGrainShift {
@@ -1183,9 +1162,9 @@ html[data-theme="dark"] .theme-icon-moon { display: none; }
 /* Rim light on every button (SpecularEdgeController, ported from React Bits' SpecularButton).
    The canvas reaches 24px past the button so the glow is never cut; it sits under the label
    and icons. The extra 1px in the inset is the button's border. `:where` keeps the position
-   at zero specificity so fixed and absolute buttons (TOP, lightbox arrows) keep theirs.
+   at zero specificity so the fixed TOP button keeps its own.
    Each button picks the colours that show on its own fill, and swaps them when the fill
-   changes (active tab, pressed or hovered lightbox control). */
+   changes (active tab). */
 :where(.btn-specular) {
   position: relative;
 }
@@ -1196,7 +1175,7 @@ html[data-theme="dark"] .theme-icon-moon { display: none; }
   --specular-base: var(--specular-ink-base);
 }
 
-.btn-specular:is(.btn-editorial-secondary, .cat-tab, .theme-toggle, .back-to-top) {
+.btn-specular:is(.btn-editorial-secondary, .cat-tab, .theme-toggle, .back-to-top, .works-nav) {
   --specular-line: var(--specular-paper-line);
   --specular-base: var(--specular-paper-base);
 }
@@ -1204,33 +1183,6 @@ html[data-theme="dark"] .theme-icon-moon { display: none; }
 .btn-specular.cat-tab.active {
   --specular-line: var(--specular-ink-line);
   --specular-base: var(--specular-ink-base);
-}
-
-/* The lightbox is always dark: champagne on its dark glass, bronze once a control fills white */
-.btn-specular:is(.lightbox-close, .lightbox-nav) {
-  --specular-line: #f3e7d3;
-  --specular-base: #826a4e;
-}
-
-.btn-specular.lightbox-close:hover {
-  --specular-line: #826a4e;
-  --specular-base: #c5ad8d;
-}
-
-@media (hover: hover) {
-  .btn-specular.lightbox-nav:hover {
-    --specular-line: #826a4e;
-    --specular-base: #c5ad8d;
-  }
-}
-
-/* Close turns 90 degrees on hover; the light turns back so it stays where it was */
-.lightbox-close .specular-light {
-  transition: transform 0.25s var(--shutter-ease);
-}
-
-.lightbox-close:hover .specular-light {
-  transform: rotate(-90deg);
 }
 
 .btn-specular > :not(.specular-light) {
@@ -1891,33 +1843,10 @@ html[data-theme="dark"] .about-img-inner {
   justify-content: center;
   max-width: var(--container-max);
   width: 100%;
-  margin: 0 auto 2rem;
+  position: relative;
+  z-index: 1;
+  margin: 0 auto var(--space-md);
   padding: var(--space-xs) 0;
-}
-
-/* From tablets up the tabs fit one row, so they stay pinned while the gallery scrolls:
-   under the nav when it is showing, at the very top when it has slid away. The fill is the
-   page colour, stretched edge to edge, so prints pass cleanly beneath. On phones the tabs
-   wrap to two rows and would cover too much of the screen. */
-@media (min-width: 768px) {
-  .gallery-controls {
-    position: sticky;
-    top: calc(var(--header-height) - var(--space-xs));
-    z-index: 40;
-    transition: top 0.38s var(--motion-ease-cinematic);
-  }
-
-  .gallery-controls::before {
-    content: '';
-    position: absolute;
-    inset: 0 -100vmax;
-    z-index: -1;
-    background: var(--bg);
-  }
-
-  html.nav-away .gallery-controls {
-    top: 0;
-  }
 }
 
 .cat-tabs {
@@ -2024,7 +1953,7 @@ html[data-theme="dark"] .cat-tab.active .cat-tab-count {
 @media (max-width: 768px) {
   .gallery-controls {
     justify-content: center;
-    padding: 0 0 1.5rem;
+    padding: 0;
   }
   .cat-tabs {
     justify-content: center;
@@ -2048,982 +1977,159 @@ html[data-theme="dark"] .cat-tab.active .cat-tab-count {
 }
 
 
-/* ── 8. CATEGORY PANELS & ARCHIVAL CONTACT SHEET GRIDS ── */
+/* ── 8. SELECTED WORKS: THE CAROUSEL AND ITS PLAIN STRIP ── */
 
-@keyframes panelCrossfade {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 10px, 0) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-}
-
-@keyframes bmPanelWhipRight {
-  0% {
-    opacity: 0;
-    transform: translate3d(38px, 0, 0) scale(0.985);
-  }
-  100% {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-}
-
-@keyframes bmPanelWhipLeft {
-  0% {
-    opacity: 0;
-    transform: translate3d(-38px, 0, 0) scale(0.985);
-  }
-  100% {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-}
-
+/* The open tab's panel reaches both edges of the window, so the row can bend off screen */
 .cat-panel {
   display: none;
-  padding: 0;
-  max-width: var(--container-max);
-  margin: 0 auto;
-  width: 100%;
+  margin-inline: calc(-1 * var(--container-pad));
+  /* Low enough for the row's bend, tall enough for large photos; on phones it follows the
+     width, because every photo shares one height and a 3:2 frame must fit across */
+  --works-height: clamp(18rem, min(62vh, 92vw), 46rem);
+  --works-height: clamp(18rem, min(62svh, 92vw), 46rem);
 }
+
 .cat-panel.active {
   display: block;
-  animation: panelCrossfade 0.42s var(--motion-ease-cinematic) forwards;
-}
-.cat-panel.active[data-whip-dir="1"] {
-  animation: bmPanelWhipRight 0.42s var(--motion-ease-cinematic) forwards;
-}
-.cat-panel.active[data-whip-dir="-1"] {
-  animation: bmPanelWhipLeft 0.42s var(--motion-ease-cinematic) forwards;
 }
 
-.cat-intro {
-  text-align: center;
-  margin-bottom: 2.5rem;
-  padding: 0 1rem;
+.works-stage {
+  display: none;
+  position: relative;
+  height: var(--works-height);
 }
 
-.cat-chapter-badge {
-  display: inline-block;
-  font-family: var(--font-interphases);
-  font-size: var(--fs-eyebrow);
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--accent-bronze);
-  margin-bottom: 0.5rem;
+#gallery.has-carousel .works-stage {
+  display: block;
 }
 
-.cat-intro p {
-  font-family: var(--font-garamond);
-  font-size: var(--fs-body);
-  line-height: 1.75;
-  color: var(--text-muted);
-  max-width: 560px;
-  margin: 0 auto;
-}
-
-/* Modern CSS Grid Proof Archive Layout */
-/* Two columns up to small laptops, three from 1024px. Each story opens on a lead print:
-   a full row on two columns, a 2 x 2 block beside two smaller prints on three. */
-.photo-grid {
-  --gap: clamp(1.75rem, 3.2vw, 2.75rem);
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--gap);
-  width: 100%;
-}
-
-.photo-item.is-lead {
-  grid-column: 1 / -1;
-}
-
-@media (min-width: 1024px) {
-  .photo-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .photo-item.is-lead {
-    grid-column: span 2;
-    grid-row: span 2;
-    justify-content: center;
-  }
-}
-
-/* Phones: a tighter mat so two prints per row still read as photographs */
-@media (max-width: 599px) {
-  .photo-grid {
-    --gap: var(--space-sm);
-  }
-
-  .photo-grid .photo-item,
-  .photo-grid .story-head ~ .photo-item {
-    padding: var(--space-xs);
-  }
-
-  .photo-grid .photo-item.is-lead,
-  .photo-grid .story-head ~ .photo-item.is-lead {
-    padding: var(--space-sm);
-  }
-
-  /* Portraits get a frame of their own shape, so they fill the card instead of sitting
-     small inside a landscape one; a landscape beside one centres in the taller mat */
-  .photo-grid .photo-item {
-    justify-content: center;
-  }
-
-  .photo-grid .photo-item .photo-frame.is-portrait {
-    aspect-ratio: 2 / 3;
-  }
-}
-
-.photo-item.is-folded {
+#gallery.has-carousel .works-row {
   display: none;
 }
 
-/* While a story unfolds or folds, GSAP's Flip moves the button and the rows after it;
-   their own transform transitions would lag behind the tween */
-.photo-grid.is-flipping > * {
-  transition: none !important;
+.works-stage:focus-visible,
+.works-row:focus-visible {
+  outline: 2px solid var(--accent-bronze);
+  outline-offset: -4px;
 }
 
-.story-more {
-  grid-column: 1 / -1;
-  justify-self: center;
+/* Sideways drags move the row; vertical swipes and pinches stay with the page. The canvas
+   reaches past the stage (WorksCarousel.#BLEED) so bent photos are never cut off; the tabs,
+   caption and arrows lie above that margin. */
+.works-canvas {
+  position: absolute;
+  top: -88px;
+  left: -40px;
+  display: block;
+  width: calc(100% + 80px);
+  height: calc(100% + 176px);
+  cursor: grab;
+  touch-action: pan-y pinch-zoom;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
-/* Story headers: one per shoot, spanning the full grid row so each story starts on a new line. */
-.story-head {
-  grid-column: 1 / -1;
+.works-canvas[data-hover='open'] { cursor: zoom-in; }
+.works-canvas[data-hover='side'] { cursor: pointer; }
+.works-canvas[data-hover='close'] { cursor: zoom-out; }
+.works-canvas[data-dragging] { cursor: grabbing; }
+
+/* Without WebGL2 (or JavaScript): the same photos in a strip that scrolls sideways */
+.works-row {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-sm);
-  /* Pull the header close to its own photos instead of the full grid gap below it */
-  margin-bottom: calc(var(--space-md) - var(--gap));
-  padding-top: var(--space-xl);
-  border-top: 1px solid var(--border);
+  align-items: center;
+  gap: 12px;
+  height: var(--works-height);
+  /* Half a window each side, so the first and last photos can sit in the middle too */
+  padding-inline: 50vw;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
 }
 
-.story-head.is-first {
-  padding-top: 0;
-  border-top: 0;
+.works-row::-webkit-scrollbar {
+  display: none;
 }
 
-.story-title {
-  text-wrap: balance;
+.works-print {
+  flex: none;
+  scroll-snap-align: center;
+}
+
+.works-print img {
+  display: block;
+  width: auto;
+  height: min(calc(var(--works-height) * 0.76), 61vw);
+  border-radius: var(--radius-photo);
+  background: var(--surface-mat);
+}
+
+.works-title,
+.works-controls {
+  position: relative;
+  z-index: 1;
+}
+
+.works-title {
+  margin-top: var(--space-xs);
+  padding-inline: var(--container-pad);
   font-family: var(--font-garamond);
   font-size: var(--fs-h3);
   font-style: italic;
-  font-weight: 500;
-  line-height: 1.2;
-  color: var(--text);
-}
-
-/* Story titles rise with the same stretch-and-settle move as the section headings */
-.story-head .story-title,
-.story-head .story-count {
-  opacity: 0;
-}
-
-.story-head.is-revealed .story-title {
-  animation: storyTitleIn 0.68s cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-.story-head.is-revealed .story-count {
-  animation: heroFadeUp 0.5s var(--motion-ease-cinematic) 0.18s both;
-}
-
-.story-head.rise-done .story-title,
-.story-head.rise-done .story-count {
-  opacity: 1;
-  animation: none;
-}
-
-@keyframes storyTitleIn {
-  0% {
-    opacity: 0;
-    transform: translate3d(0, 48%, 0) scaleY(1.22);
-    transform-origin: 0 100%;
-  }
-  100% {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scaleY(1);
-    transform-origin: 0 100%;
-  }
-}
-
-.story-count {
-  flex-shrink: 0;
-  font-variant-numeric: tabular-nums;
-  font-family: var(--font-interphases);
-  font-size: var(--fs-eyebrow);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--text-muted);
-}
-
-
-/* ── 9. CONTACT SHEET PROOF ITEM & MUSEUM MATTING ── */
-
-.photo-item {
-  display: flex;
-  flex-direction: column;
-  padding: var(--mat-pad);
-  position: relative;
-  cursor: pointer;
-  border-radius: var(--radius-mat);
-  background: var(--surface-mat);
-  border: 1px solid rgba(17, 17, 17, 0.055);
-  touch-action: manipulation;
-  -webkit-tap-highlight-color: transparent;
-  box-shadow: 0 14px 38px -16px rgba(0, 0, 0, 0.055), 0 1px 4px rgba(0, 0, 0, 0.02);
-  opacity: 0;
-  transform: translate3d(0, 18px, 0) scale(0.985);
-  backface-visibility: hidden;
-  -webkit-backface-visibility: hidden;
-  transition:
-    opacity 0.42s var(--shutter-ease),
-    transform 0.38s cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 0.25s ease,
-    box-shadow 0.3s ease;
-}
-
-html[data-theme="dark"] .photo-item {
-  border-color: rgba(244, 241, 234, 0.065);
-  box-shadow: 0 18px 44px -16px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.25);
-}
-
-/* Cards rise in small diagonal waves: GalleryPresenter sets --reveal-delay per batch.
-   An animation (not a transition delay) so hover transitions never inherit the stagger. */
-.photo-item.is-revealed {
-  opacity: 1;
-  transform: translate3d(0, 0, 0) scale(1);
-  animation: cardRise 0.6s var(--motion-ease-cinematic) var(--reveal-delay, 0ms) backwards;
-}
-
-.photo-item.rise-done {
-  animation: none;
-}
-
-@keyframes cardRise {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 18px, 0) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-}
-
-/* Signature motion, "the print develops": a mat-coloured sheet lifts off the photo
-   from the bottom up once the card is revealed. Same move on the hero cards. */
-.photo-item .photo-frame::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  background: var(--surface-mat);
-  transform: scaleY(1);
-  transform-origin: 50% 0;
-  pointer-events: none;
-}
-
-.photo-item.is-revealed .photo-frame::after {
-  transform: scaleY(0);
-  transition: transform 0.9s var(--motion-ease-cinematic) calc(var(--reveal-delay, 0ms) + 140ms);
-}
-
-
-@keyframes printDevelop {
-  from { transform: scaleY(1); }
-  to   { transform: scaleY(0); }
-}
-
-@media (hover: hover) {
-  .photo-item:hover {
-    border-color: rgba(17, 17, 17, 0.13);
-    box-shadow: 0 22px 52px -16px rgba(0, 0, 0, 0.095), 0 2px 8px rgba(0, 0, 0, 0.03);
-    transform: translate3d(0, -4px, 0) scale(1);
-  }
-
-  html[data-theme="dark"] .photo-item:hover {
-    border-color: rgba(244, 241, 234, 0.16);
-    box-shadow: 0 26px 60px -14px rgba(0, 0, 0, 0.65), 0 4px 14px rgba(0, 0, 0, 0.35);
-  }
-}
-
-.photo-item picture {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  aspect-ratio: 3 / 2;
-  overflow: hidden;
-  background: transparent;
-  border-radius: var(--radius-photo);
-}
-
-/* Low-res placeholder: the filmstrip thumb, sized to the photo's own shape, shown until the
-   grid image has loaded, so cards never sit as empty mats on slow connections. */
-.photo-item .photo-frame {
-  position: relative;
-}
-
-.photo-item .photo-frame::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 50%;
-  aspect-ratio: 3 / 2;
-  max-width: 100%;
-  transform: translate3d(-50%, 0, 0);
-  border-radius: var(--radius-photo);
-  background: var(--ph-image, none) center / cover no-repeat, var(--bg2);
-  opacity: 1;
-  transition: opacity 0.35s ease;
-  pointer-events: none;
-}
-
-.photo-item .photo-frame.is-portrait::before {
-  aspect-ratio: 2 / 3;
-}
-
-.photo-item.has-image .photo-frame::before {
-  opacity: 0;
-}
-
-.photo-item img {
-  position: relative;
-  width: auto;
-  height: 100%;
-  max-width: 100%;
-  max-height: 100%;
-  aspect-ratio: auto;
-  object-fit: contain;
-  object-position: center center;
-  border-radius: var(--radius-photo);
-  border: 1px solid rgba(17, 17, 17, 0.06);
-  box-shadow: 0 4px 14px -4px rgba(0, 0, 0, 0.08);
-  display: block;
-  transform: translate3d(0, 0, 0) scale(1);
-  backface-visibility: hidden;
-  -webkit-backface-visibility: hidden;
-  opacity: 0;
-  transition: opacity 0.35s ease, transform 0.38s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-html[data-theme="dark"] .photo-item img {
-  border-color: rgba(255, 255, 255, 0.08);
-  box-shadow: 0 6px 18px -4px rgba(0, 0, 0, 0.45);
-}
-
-.photo-item img.is-loaded {
-  opacity: 1;
-}
-
-@media (hover: hover) {
-  .photo-item:hover img {
-    transform: translate3d(0, 0, 0) scale(1.018);
-  }
-}
-
-
-/* Inside a story the header already names the shoot, so its cards drop the repeated
-   caption (it stays in the alt text and the lightbox). The no-JS fallback grids have no
-   story headers and keep theirs. */
-.story-head ~ .photo-item {
-  padding-bottom: 1.25rem;
-}
-
-.story-head ~ .photo-item .photo-overlay {
-  display: none;
-}
-
-/* Contact Sheet Proof Footer Caption */
-.photo-overlay {
-  position: static;
-  opacity: 1;
-  background: transparent;
-  display: flex;
-  flex-direction: column;
-  padding: 0.8rem 0.15rem 0;
-}
-
-.photo-label {
-  font-family: var(--font-garamond);
-  font-size: 0.94rem;
-  font-weight: 500;
-  font-style: italic;
-  letter-spacing: 0.01em;
-  color: var(--text);
-  line-height: 1.35;
-  transform: none;
-}
-
-@media (hover: none) {
-  .photo-item img {
-    filter: brightness(1) contrast(1.02);
-  }
-}
-
-.empty-state {
-  width: 100%;
-  border: 1px dashed var(--border-strong);
-  border-radius: 2px;
-  padding: 3.5rem 1.5rem;
+  line-height: 1.3;
   text-align: center;
-  background: var(--surface);
-  margin: 1.5rem 0;
-}
-
-.empty-state-title {
-  font-family: var(--font-garamond);
-  font-size: 1.3rem;
   color: var(--text);
-  margin-bottom: 0.5rem;
 }
 
-.empty-state-sub {
-  font-size: 0.76rem;
+.works-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-md);
+  margin-top: var(--space-sm);
+}
+
+/* A fixed width, so the arrows never move while the numbers change */
+.works-counter {
+  min-width: 5rem;
+  font-family: var(--font-garamond);
+  font-size: var(--fs-body);
+  font-variant-numeric: lining-nums tabular-nums;
+  letter-spacing: 0.03em;
+  text-align: center;
   color: var(--text-muted);
 }
 
-
-/* ── 10. DARKROOM LIGHTBOX INSPECTOR, MUSEUM MAT & FILMSTRIP ── */
-
-@keyframes lightboxFadeIn {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes lightboxStageZoom {
-  from {
-    opacity: 0;
-    transform: scale(0.96) translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1) translateY(0);
-  }
-}
-
-.lightbox {
-  display: none;
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  background: rgba(8, 8, 10, 0.985);
-  contain: layout style paint;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 3.8rem 1.5rem 1rem;
-}
-
-/* Grainient (LightboxGrainController): a slow, dark, grainy gradient drawn behind every part
-   of the viewer. z-index -1 keeps it under the in-flow topbar, stage and filmstrip inside
-   the lightbox's own stacking context; the overlay colour above stays the fallback. */
-.lightbox-grain {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  display: block;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-
-/* Carousel view (LightboxCarousel): the open viewer shows the category as a row of matted
-   prints on a WebGL canvas over the whole lightbox (under the top bar, arrows and caption).
-   In that view the caption and counter sit at the foot, and the single print and the
-   thumbnail strip step aside because the row itself is the way through the set. Both come
-   back in the classic view (no WebGL2). */
-.lightbox-carousel {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  display: block;
-  width: 100%;
-  height: 100%;
-  cursor: grab;
-  touch-action: none;
-  user-select: none;
-  -webkit-user-select: none;
-  -webkit-tap-highlight-color: transparent;
-}
-
-.lightbox-carousel[data-hover='open'] { cursor: zoom-in; }
-.lightbox-carousel[data-hover='side'] { cursor: pointer; }
-.lightbox-carousel[data-hover='close'] { cursor: zoom-out; }
-.lightbox-carousel[data-dragging] { cursor: grabbing; }
-
-.lightbox.has-carousel {
-  justify-content: flex-end;
-}
-
-.lightbox.has-carousel .lightbox-frame-wrap,
-.lightbox.has-carousel .lightbox-filmstrip {
-  display: none;
-}
-
-.lightbox.open {
-  display: flex;
-  animation: lightboxFadeIn 0.22s var(--motion-ease-cinematic) forwards;
-}
-
-.lightbox.open .lightbox-stage {
-  animation: lightboxStageZoom 0.26s var(--motion-ease-cinematic) forwards;
-}
-
-/* Opened from a card: the photo itself flies in (LightboxController#flyIn), so the stage
-   stays put and the image waits, hidden, until its full frame is ready to land. */
-.lightbox.open.flip-open .lightbox-stage {
-  animation: none;
-}
-
-.lightbox.is-flying .lightbox-img {
-  opacity: 0;
-}
-
-/* Stand-in photo that flies from the lightbox back into its card on close */
-.lightbox-fly-clone {
-  position: fixed;
-  z-index: 1001;
-  margin: 0;
-  object-fit: cover;
-  border-radius: var(--radius-photo);
-  transform-origin: 0 0;
-  pointer-events: none;
-  will-change: transform;
-}
-
-/* Top Exhibition Bar inside Lightbox */
-.lightbox-topbar {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  padding: 1rem 1.5rem;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  z-index: 20;
-  background: linear-gradient(to bottom, rgba(8, 8, 10, 0.9), transparent);
-}
-
-.lightbox-meta-left {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.lb-badge {
-  font-family: var(--font-garamond);
-  font-style: italic;
-  font-size: 1.02rem;
-  font-weight: 400;
-  letter-spacing: 0.02em;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.78);
-}
-
-.lightbox-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.lightbox-close {
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(24, 24, 28, 0.85);
-  color: #ffffff;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: transform 0.25s var(--shutter-ease), box-shadow 0.25s var(--shutter-ease), background-color 0.25s var(--shutter-ease), border-color 0.25s var(--shutter-ease), color 0.25s var(--shutter-ease), opacity 0.25s var(--shutter-ease);
-}
-
-.lightbox-close svg {
-  width: 15px;
-  height: 15px;
-}
-
-.lightbox-close:hover {
-  border-color: #ffffff;
-  background: #ffffff;
-  color: #0a0a0b;
-  transform: rotate(90deg);
-}
-
-.lightbox-stage {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  position: relative;
-  max-width: 92vw;
-  max-height: 90vh;
-  max-height: 90dvh;
-}
-
-/* Museum Passe-Partout Mat Wrapper (Permanent Default) */
-.lightbox-frame-wrap {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 2px;
-  padding: clamp(14px, 2.2vw, 28px) clamp(14px, 2.2vw, 28px) clamp(26px, 3.2vw, 42px);
-  background: #faf8f5;
-  box-shadow: 0 30px 100px rgba(0, 0, 0, 0.95), inset 0 0 0 1px rgba(17, 17, 17, 0.12);
-}
-
-.lightbox-frame-wrap::after {
-  content: 'EYSI CLICKS';
-  position: absolute;
-  bottom: clamp(7px, 1.1vw, 13px);
-  right: clamp(14px, 2.2vw, 28px);
-  font-family: var(--font-garamond);
-  font-style: italic;
-  font-size: var(--fs-caption);
-  letter-spacing: 0.03em;
-  color: rgba(17, 17, 17, 0.36);
-}
-
-.lightbox-mat-viewport {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  border-radius: 1px;
-  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.2), 0 1px 3px rgba(0, 0, 0, 0.15);
-}
-
-.lightbox-picture {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.lightbox-img {
-  width: auto;
-  height: auto;
-  max-width: calc(100vw - 11rem);
-  max-height: 67vh;
-  /* Everything the top bar, mat, caption and filmstrip leave free, so taller screens get a
-     larger print; never smaller than before */
-  max-height: max(67dvh, calc(100dvh - 17.5rem));
-  object-fit: contain;
-  border-radius: 1px;
-  will-change: transform, opacity;
-  backface-visibility: hidden;
-  -webkit-backface-visibility: hidden;
-  user-select: none;
-  -webkit-user-select: none;
-}
-
-@keyframes photoCrossfade {
-  0% {
-    opacity: 0.72;
-    transform: translate3d(0, 0, 0) scale(0.99);
-  }
-  100% {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-}
-
-@keyframes bmPhotoSlideNext {
-  0% {
-    opacity: 0.68;
-    transform: translate3d(18px, 0, 0) scale(0.992);
-  }
-  100% {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-}
-
-@keyframes bmPhotoSlidePrev {
-  0% {
-    opacity: 0.68;
-    transform: translate3d(-18px, 0, 0) scale(0.992);
-  }
-  100% {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-}
-
-.lightbox-img.frame-crossfade {
-  animation: photoCrossfade 0.24s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.lightbox-img.frame-crossfade[data-nav-dir="next"] {
-  animation: bmPhotoSlideNext 0.24s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.lightbox-img.frame-crossfade[data-nav-dir="prev"] {
-  animation: bmPhotoSlidePrev 0.24s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.lightbox-caption {
-  margin-top: 1rem;
+.works-nav {
   display: inline-flex;
   align-items: center;
-  gap: 0.65rem;
-  padding: 0.25rem 0;
-  background: transparent;
-  border: none;
-  border-radius: 0;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  color: #ffffff;
-  pointer-events: none;
-  box-shadow: none;
-}
-
-.lightbox-title {
-  font-family: var(--font-garamond);
-  font-style: italic;
-  font-size: var(--fs-body);
-  letter-spacing: 0.02em;
-  color: rgba(255, 255, 255, 0.96);
-}
-
-.lightbox-sep {
-  opacity: 0.35;
-  font-size: var(--fs-caption);
-}
-
-.lightbox-counter {
-  font-family: var(--font-garamond);
-  font-variant-numeric: lining-nums tabular-nums;
-  font-size: 0.88rem;
-  letter-spacing: 0.03em;
-  color: rgba(255, 255, 255, 0.56);
-}
-
-/* Lightbox Filmstrip Thumbnail Scrubber */
-.lightbox-filmstrip {
-  margin-top: 0.5rem;
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  max-width: min(88vw, 640px);
-  overflow-x: auto;
-  padding: 0.25rem 0.5rem;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
-  scroll-behavior: smooth;
-  z-index: 5;
-}
-
-.lightbox-filmstrip::-webkit-scrollbar { height: 3px; }
-.lightbox-filmstrip::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.25);
-  border-radius: 999px;
-}
-
-.filmstrip-thumb {
-  width: 38px;
-  height: 38px;
-  flex-shrink: 0;
-  border-radius: 2px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: #111111;
-  overflow: hidden;
-  cursor: pointer;
-  opacity: 0.36;
-  padding: 0;
-  transition: opacity 0.25s, border-color 0.25s, transform 0.25s var(--shutter-ease);
-}
-
-.filmstrip-thumb img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-@media (hover: hover) {
-  .filmstrip-thumb:hover {
-    opacity: 0.85;
-    border-color: rgba(255, 255, 255, 0.6);
-    transform: scale(1.05);
-  }
-}
-
-.filmstrip-thumb.active {
-  opacity: 1;
-  border-color: #ffffff;
-  box-shadow: 0 0 10px rgba(255, 255, 255, 0.35);
-  transform: scale(1.06);
-}
-
-.lightbox-nav {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: 15;
-  width: 46px;
-  height: 46px;
-  border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(24, 24, 28, 0.92);
-  color: #ffffff;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
   justify-content: center;
-  transition: transform 0.22s var(--shutter-ease), background-color 0.22s ease, color 0.22s ease, border-color 0.22s ease;
+  width: var(--control-height);
+  height: var(--control-height);
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface-elevated);
+  color: var(--text);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform 0.3s var(--shutter-ease), border-color 0.3s var(--shutter-ease);
 }
 
-.lightbox-nav svg {
+.works-nav svg {
   width: 18px;
   height: 18px;
 }
 
+.works-nav:active {
+  transform: scale(0.96);
+}
+
 @media (hover: hover) {
-  .lightbox-nav:hover {
-    border-color: #ffffff;
-    background: #ffffff;
-    color: #0a0a0b;
-    transform: translateY(-50%) scale(1.08);
+  .works-nav:hover {
+    border-color: var(--text);
+    transform: translateY(-2px);
   }
-}
-
-.lightbox-prev { left: 1.5rem; }
-.lightbox-next { right: 1.5rem; }
-
-@media (max-width: 960px) and (min-height: 521px) {
-  .lightbox {
-    padding: 3.8rem 1rem 1rem;
-  }
-  .lightbox.open {
-    display: grid;
-    grid-template-columns: 1fr auto auto 1fr;
-    grid-template-rows: auto auto;
-    align-content: center;
-    justify-items: center;
-    row-gap: 0.85rem;
-    column-gap: 1rem;
-  }
-  .lightbox-stage {
-    grid-column: 1 / -1;
-    grid-row: 1;
-    max-width: 94vw;
-  }
-  .lightbox-img {
-    max-width: calc(92vw - 36px);
-    max-height: 62vh;
-    max-height: max(62dvh, calc(100dvh - 19rem));
-  }
-  /* In the grid row under the photo. Relative, not static, so the rim light canvas inside
-     stays anchored to the button instead of stretching over the whole lightbox. */
-  .lightbox-nav {
-    position: relative;
-    inset: auto;
-    transform: none;
-    width: 44px;
-    height: 44px;
-  }
-  @media (hover: hover) {
-    .lightbox-nav:hover {
-      transform: scale(1.06);
-    }
-  }
-  .lightbox.open.has-carousel {
-    align-content: end;
-  }
-  .lightbox-prev {
-    grid-column: 2;
-    grid-row: 2;
-  }
-  .lightbox-next {
-    grid-column: 3;
-    grid-row: 2;
-  }
-}
-
-@media (max-width: 640px) and (min-height: 521px) {
-  .lightbox {
-    padding: 3.6rem 0.65rem 0.85rem;
-  }
-  .lightbox-topbar {
-    padding: 0.75rem 0.85rem;
-  }
-  .lightbox-frame-wrap {
-    padding: 10px 10px 26px;
-  }
-  .lightbox-frame-wrap::after {
-    bottom: 6px;
-    right: 10px;
-    font-size: 0.72rem;
-  }
-  .lightbox-img {
-    max-width: calc(94vw - 20px);
-    max-height: 58vh;
-    max-height: max(58dvh, calc(100dvh - 18rem));
-  }
-  .filmstrip-thumb {
-    width: 34px;
-    height: 34px;
-  }
-}
-
-@media (orientation: landscape) and (max-height: 520px) {
-  .lightbox {
-    padding: 3.1rem 0.5rem 0.4rem;
-  }
-  .lightbox-topbar {
-    padding: 0.4rem 1rem;
-  }
-  .lightbox-frame-wrap {
-    padding: 8px 8px 20px;
-  }
-  .lightbox-frame-wrap::after {
-    bottom: 3px;
-    right: 8px;
-    font-size: 0.68rem;
-  }
-  .lightbox-img {
-    max-width: calc(100vw - 8.5rem);
-    max-height: 54vh;
-    max-height: 54dvh;
-  }
-  .lightbox-stage {
-    max-height: 94vh;
-    max-height: 94dvh;
-  }
-  .lightbox-caption {
-    margin-top: 0.35rem;
-  }
-  .lightbox-filmstrip {
-    margin-top: 0.25rem;
-  }
-  .filmstrip-thumb {
-    width: 30px;
-    height: 30px;
-  }
-  .lightbox-prev { left: 0.75rem; }
-  .lightbox-next { right: 0.75rem; }
 }
 
 
@@ -3637,6 +2743,17 @@ footer .ft-sub {
 
 /* ── 12. VIEW TRANSITIONS, KEYFRAMES & ACCESSIBILITY ── */
 
+@keyframes cardRise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
 @keyframes slideUp {
   to { opacity: 1; transform: translateY(0); }
 }
@@ -3684,18 +2801,11 @@ footer .ft-sub {
 .btn-editorial:focus-visible,
 .about-archive-link:focus-visible,
 .cat-tab:focus-visible,
-.photo-item:focus-visible,
+.works-nav:focus-visible,
 .hero-frame:focus-visible,
 .ft-link:focus-visible,
 .back-to-top:focus-visible {
   outline: 2px solid var(--text);
-  outline-offset: 3px;
-}
-
-.lightbox-close:focus-visible,
-.lightbox-nav:focus-visible,
-.filmstrip-thumb:focus-visible {
-  outline: 2px solid #ffffff;
   outline-offset: 3px;
 }
 
@@ -3801,17 +2911,6 @@ footer .ft-sub {
   .about-quote,
   .about-monograph-narrative,
   .about-signature,
-  .cat-panel,
-  .cat-panel.active,
-  .photo-item,
-  .photo-item img,
-  .photo-item img.is-loaded,
-  .lightbox,
-  .lightbox.open,
-  .lightbox-stage,
-  .lightbox.open .lightbox-stage,
-  .lightbox-img,
-  .lightbox-img.frame-crossfade,
   .footer-commission-title,
   .footer-commission-sub,
   .footer-cta-row,
@@ -3841,8 +2940,7 @@ footer .ft-sub {
     transform: none !important;
   }
 
-  /* The nav still steps out of the way on scroll, just without sliding: the sticky category
-     tabs move up into its place, and would sit under a nav that stayed. */
+  /* The nav still steps out of the way on scroll, just without sliding. */
   #navbar.nav-hidden {
     transform: translateY(-100%) !important;
   }
@@ -3855,19 +2953,15 @@ footer .ft-sub {
     transform: scaleX(1) !important;
   }
 
-  .photo-item .photo-frame::after,
   .about-img picture::after {
     display: none;
   }
 
-  .story-head .story-title,
-  .story-head .story-count,
   .package-card,
   .packages-shared,
   .closing-cta,
   .closing-line,
-  .closing-note,
-  .lightbox-picture {
+  .closing-note {
     opacity: 1;
     animation: none !important;
   }
