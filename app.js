@@ -6,18 +6,17 @@
      1. Domain Model & Repository (PhotoAsset, PortfolioRepository)
      2. ViewTransitionCoordinator (Same-Document View Transitions API)
      3. ThemeManager (Daylight / Darkroom)
-     5. LightboxController (Photo Viewer, Hash Sync & Classic Fallback)
-     6. GalleryPresenter (Tabs, Story Grids, Fold Glide & Hero Frames)
+     5. CurtainController (Opening Curtain), SmoothScroll (Lenis)
+     6. GalleryPresenter (Tabs, Current Photo, Plain Strip Fallback & Hero Frames)
      7. TelemetryHudController (Navbar Hide/Show, Scrollspy, Back-to-Top)
      8. Motion & WebGL Controllers:
         8.  EditorialMotionController (Kinetic Type & Scroll Reveals)
         8b. HeroFanController (5-Card Hero Fan)
-        8c. ScrollMotionController (GSAP ScrollTrigger Scrubs)
+        8c. ScrollMotionController (GSAP ScrollTrigger Scenes)
         8d. SpecularEdgeController (WebGL2 Rim Light on Buttons)
         8e. JellyTabsController (Spring Category Tabs)
         8f. SpotlightCardController (Pointer Spotlight on Coverage Cards)
-        8g. LightboxGrainController (WebGL2 Grainient Backdrop)
-        8h. LightboxCarousel (WebGL2 Bending Row of Matted Prints)
+        8h. WorksCarousel (WebGL2 Bending Row, the Selected Works View)
         8i. FilmGrainController (Living Page Film Grain)
      9. Application Bootstrap
    ============================================================ */
@@ -100,8 +99,8 @@ const photoData = {
 
 // Lite mode, set in index.html before first paint for phones with 2 GB of memory or less, two
 // cores or fewer, or data saver on: the film grain and velocity band hold still, the rim
-// lights and the photo viewer's moving background stay off, and lead prints stop at the
-// 960px file. Everything else, including the viewer's carousel, is the same.
+// lights stay off, and the centred photo in Selected Works stops at the 960px file.
+// Everything else, including the carousel itself, is the same.
 const LITE_DEVICE = typeof document !== 'undefined'
   && Boolean(document.documentElement?.classList?.contains?.('is-lite'));
 
@@ -154,21 +153,8 @@ class PhotoAsset {
 
   get src()         { return this.#src; }
   get webpSrc()     { return this.#webpSrc; }
-  // Small derivatives written next to the full WebP (see CLAUDE.md "How to add a photo")
+  // The 960px derivative next to the full WebP (see CLAUDE.md "How to add a photo")
   get gridSrc()     { return this.#webpSrc.replace(/\.webp$/i, '.grid.webp'); }
-  get thumbSrc()    { return this.#webpSrc.replace(/\.webp$/i, '.thumb.webp'); }
-  // Grid candidates by pixel width (photos are 3:2 or 2:3; long edges 480 / 960 / 2048).
-  // Lead prints also offer the full frame, so they stay sharp on high-density desktops.
-  gridSrcset(isLead = false) {
-    const k = this.#orientation === 'portrait' ? 2 / 3 : 1;
-    const w = longEdge => `${Math.round(longEdge * k)}w`;
-    const list = [
-      `${this.#webpSrc.replace(/\.webp$/i, '.sm.webp')} ${w(480)}`,
-      `${this.gridSrc} ${w(960)}`,
-    ];
-    if (isLead) list.push(`${this.#webpSrc} ${w(2048)}`);
-    return list.join(', ');
-  }
   get caption()     { return this.#caption; }
   get alt()         { return this.#alt; }
   get category()    { return this.#category; }
@@ -373,602 +359,172 @@ class ThemeManager {
 }
 
 
-/* ── 5. LIGHTBOX CONTROLLER ("THE DARKROOM LOUPE") ── */
+/* ── 5. CURTAIN & SMOOTH SCROLL ── */
 
-const LightboxState = Object.freeze({
-  CLOSED: 0,
-  VIEWING: 1,
-});
+// The opening curtain: the name rises out of a mask, a bronze line fills with what is really
+// loading (the fonts and the five hero photos), and the curtain lifts into the hero's own
+// entrance. index.html decides before first paint whether it plays (once per visit).
+class CurtainController {
+  static #SHORTEST = 1100; // ms, so the name can be read
+  static #LONGEST = 2600;  // ms: slow photos never hold the page back
+  static #LIFT = 950;
 
-class LightboxController {
-  #lightboxEl;
-  #imgEl;
-  #sourceWebpEl;
-  #titleEl;
-  #counterEl;
-  #catBadgeEl;
-  #filmstripEl;
-  #transitionCoordinator;
+  #root = document.documentElement;
+  #el = document.querySelector('.curtain');
+  #waiting = [];
+  #lifted = false;
 
-  #state = LightboxState.CLOSED;
-  #images = [];
-  #currentIndex = 0;
-  #lastFocusedElement = null;
-  #preloadCache = new Map();
-  #flightToken = 0;
-  // GSAP is optional: without it (or with reduced motion) swipes and pans keep their plain behaviour
-  #gsap = (typeof window !== 'undefined' && window.gsap) || null;
-  #pictureEl = null;
-  #carousel = null;
+  constructor() {
+    const playing = this.#root.classList?.contains?.('is-curtained') && this.#el
+      && typeof this.#el.animate === 'function' && typeof requestAnimationFrame === 'function';
+    if (!playing) {
+      this.#lifted = true;
+      this.#root.classList?.remove?.('is-curtained');
+      return;
+    }
+    this.#play();
+  }
+
+  // Runs now, or as the curtain starts to lift
+  whenLifting(callback) {
+    if (this.#lifted) callback();
+    else this.#waiting.push(callback);
+  }
+
+  #play() {
+    const bar = this.#el.querySelector('.curtain-line i');
+    const count = this.#el.querySelector('.curtain-count');
+    const photos = Array.from(document.querySelectorAll('.hero-card img'));
+    const parts = [document.fonts?.ready, ...photos.map(img => img.decode?.())].map(p => Promise.resolve(p));
+    let loaded = 0;
+    parts.forEach(part => part.catch(() => {}).then(() => { loaded += 1; }));
+
+    const started = performance.now();
+    let shown = 0;
+    const tick = now => {
+      if (this.#lifted) return;
+      const time = Math.max(0, now - started);
+      const goal = time > CurtainController.#LONGEST ? 1
+        : Math.min(loaded / parts.length, time / CurtainController.#SHORTEST);
+      shown += (goal - shown) * 0.16;
+      if (goal === 1 && shown > 0.985) shown = 1;
+      bar.style.transform = `scaleX(${shown.toFixed(4)})`;
+      count.textContent = String(Math.round(shown * 100));
+      if (shown === 1) this.#lift();
+      else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    // A hidden tab runs no frames; it must not come back to a closed curtain
+    setTimeout(() => this.#lift(), CurtainController.#LONGEST + 1200);
+  }
+
+  #lift() {
+    if (this.#lifted) return;
+    this.#lifted = true;
+    const timing = { duration: CurtainController.#LIFT, easing: 'cubic-bezier(0.76, 0, 0.24, 1)', fill: 'forwards' };
+    // The name sinks as the curtain rises, so the two part instead of sliding off together
+    this.#el.querySelector('.curtain-inner')?.animate(
+      [{ transform: 'none', opacity: 1 }, { transform: 'translateY(42vh)', opacity: 0 }], timing);
+    const rise = this.#el.animate([{ transform: 'none' }, { transform: 'translateY(-101%)' }], timing);
+    rise.onfinish = () => this.#el.remove();
+    this.#root.classList.replace('is-curtained', 'is-lifting');
+    setTimeout(() => this.#root.classList.remove('is-lifting'), CurtainController.#LIFT);
+    this.#waiting.splice(0).forEach(callback => callback());
+  }
+}
+
+
+// Lenis glides the page under a mouse wheel or trackpad and carries the nav links; the GSAP
+// ticker drives it, so scroll and scenes move on the same frame. Touch screens keep their own
+// scrolling (it is already smooth, and Lenis' listeners would only slow it), and so do reduced
+// motion and lite mode: there, to() uses the browser's own scrolling.
+class SmoothScroll {
+  #lenis = null;
+  #travelling = 0;
 
   constructor(transitionCoordinator) {
-    this.#transitionCoordinator = transitionCoordinator;
-    this.#lightboxEl     = document.getElementById('lightbox');
-    this.#imgEl          = document.getElementById('lightbox-img');
-    this.#sourceWebpEl   = document.getElementById('lightbox-source-webp');
-    this.#titleEl        = document.getElementById('lightbox-title');
-    this.#counterEl      = document.getElementById('lightbox-counter');
-    this.#catBadgeEl     = document.getElementById('lightbox-cat-badge');
-    this.#filmstripEl    = document.getElementById('lightbox-filmstrip');
-
-    this.#bindEvents();
+    const { Lenis, gsap, ScrollTrigger } = typeof window !== 'undefined' ? window : {};
+    if (typeof Lenis !== 'function' || !gsap || !ScrollTrigger || LITE_DEVICE
+      || transitionCoordinator?.prefersReducedMotion
+      || !window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+    this.#lenis = new Lenis({ lerp: 0.085, wheelMultiplier: 0.95, anchors: { lerp: 0.075 } });
+    this.#lenis.on('scroll', () => ScrollTrigger.update());
+    gsap.ticker.add(time => this.#lenis.raf(time * 1000));
+    gsap.ticker.lagSmoothing(0);
   }
 
-  preload(asset) {
-    if (!asset) return;
-    const url = asset.webpSrc || asset.src;
-    if (!url || this.#preloadCache.has(url)) return;
-    const img = new Image();
-    img.decoding = 'async';
-    img.src = url;
-    if (typeof img.decode === 'function') {
-      img.decode().catch(() => {});
-    }
-    this.#preloadCache.set(url, img);
+  // True while the page is on its way to a chosen place, so scenes that answer to the
+  // visitor's own scrolling can hold still
+  get travelling() {
+    return Date.now() < this.#travelling;
   }
 
-  get state() {
-    return this.#state;
+  // Brings an element's top to the top of the window, or its middle to the middle
+  to(el, { block = 'start', immediate = false } = {}) {
+    if (!el || typeof el.getBoundingClientRect !== 'function') return;
+    const rect = el.getBoundingClientRect();
+    const free = block === 'center' ? Math.max(0, (window.innerHeight - rect.height) / 2) : 0;
+    this.toY(Math.max(0, rect.top + (window.scrollY || 0) - free), immediate);
   }
 
-  get isOpen() {
-    return Boolean(this.#lightboxEl && this.#lightboxEl.classList.contains('open'));
-  }
-
-  get currentIndex() {
-    return this.#currentIndex;
-  }
-
-  // The bending row of prints (LightboxCarousel) becomes the view when WebGL2 is there;
-  // this controller keeps ownership of the current photo, caption, hash and keys.
-  attachCarousel(carousel) {
-    if (!carousel?.active) return;
-    this.#carousel = carousel;
-    carousel.onSettle = index => this.#selectFromCarousel(index);
-    carousel.onBackdrop = () => this.close();
-    // A #photo- link opens the viewer while the page starts, before the row exists
-    if (this.isOpen && this.#images.length) {
-      carousel.open(this.#images, this.#currentIndex);
-    }
-  }
-
-  get #carouselView() {
-    return Boolean(this.#carousel?.isShowing);
-  }
-
-  #selectFromCarousel(index) {
-    if (!this.isOpen || index === this.#currentIndex || index < 0 || index >= this.#images.length) return;
-    this.#currentIndex = index;
-    this.#updateView();
-  }
-
-  open(images, index, sourceFigure = null) {
-    if (!images || !images.length || !this.#lightboxEl) return;
-    this.#lastFocusedElement = document.activeElement;
-    this.#images = images;
-    this.#currentIndex = Math.max(0, Math.min(index, images.length - 1));
-    this.#state = LightboxState.VIEWING;
-
-    this.#renderFilmstrip();
-    this.#carousel?.open(images, this.#currentIndex);
-    this.#updateView();
-
-    // The row has its own entrance, so the single-print flight is only for the fallback view
-    const canFly = !this.#carouselView && this.#canFly(sourceFigure);
-    if (canFly) this.#lightboxEl.classList.add('flip-open', 'is-flying');
-    this.#lightboxEl.classList.add('open');
-    document.body.style.overflow = 'hidden';
-    const closeBtn = this.#lightboxEl.querySelector('.lightbox-close');
-    if (closeBtn) closeBtn.focus();
-    if (canFly) this.#flyIn(sourceFigure.querySelector('img'));
-  }
-
-  // Spatial continuity: the photo grows out of the card that was clicked and shrinks back
-  // into its card on close. Transform-only (Web Animations), skipped for reduced motion.
-  #canFly(sourceFigure) {
-    const srcImg = sourceFigure?.querySelector?.('img');
-    return Boolean(srcImg && this.#imgEl
-      && typeof this.#imgEl.animate === 'function'
-      && typeof srcImg.getBoundingClientRect === 'function'
-      && !this.#transitionCoordinator.prefersReducedMotion);
-  }
-
-  #flyIn(srcImg) {
-    const token = ++this.#flightToken;
-    const from = srcImg.getBoundingClientRect();
-    const img = this.#imgEl;
-    const land = () => {
-      if (token !== this.#flightToken) return;
-      this.#lightboxEl.classList.remove('is-flying');
-      if (!this.isOpen || !from.width || !from.height) return;
-      // Frame still loading after the wait: its box is not the photo's real shape yet, so
-      // just show it rather than fly to a size it is about to jump away from.
-      if (!img.complete || !img.naturalWidth) return;
-      const to = img.getBoundingClientRect();
-      if (!to.width || !to.height) return;
-      const dx = (from.left + from.width / 2) - (to.left + to.width / 2);
-      const dy = (from.top + from.height / 2) - (to.top + to.height / 2);
-      // One uniform scale (matched by area) so cropped or rotated sources never squash the photo
-      const scale = Math.sqrt((from.width * from.height) / (to.width * to.height));
-      img.animate([
-        { transform: `translate(${dx}px, ${dy}px) scale(${scale})` },
-        { transform: 'none' }
-      ], { duration: 460, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
-    };
-    // Wait for the full frame (normally already cached by the hover/press preload), but never
-    // hold the viewer back for more than a moment.
-    const decoded = typeof img.decode === 'function' ? img.decode() : Promise.resolve();
-    Promise.race([decoded, new Promise(resolve => setTimeout(resolve, 320))])
-      .catch(() => {})
-      .then(land);
-  }
-
-  #flyOut() {
-    const current = this.#images[this.#currentIndex];
-    const img = this.#imgEl;
-    if (!current || !img || typeof img.animate !== 'function'
-      || this.#transitionCoordinator.prefersReducedMotion) return;
-    const from = img.getBoundingClientRect();
-    // Grid cards only: hero cards crop and rotate their photo, so a flight back would distort
-    const target = [...document.querySelectorAll('.cat-panel.active .photo-item img')]
-      .find(el => el.getAttribute('src') === current.src && this.#isOnScreen(el));
-    if (!target || !from.width) return;
-    const to = target.getBoundingClientRect();
-
-    const clone = document.createElement('img');
-    clone.className = 'lightbox-fly-clone';
-    clone.src = img.currentSrc || img.src;
-    clone.alt = '';
-    clone.setAttribute('aria-hidden', 'true');
-    clone.style.left = `${from.left}px`;
-    clone.style.top = `${from.top}px`;
-    clone.style.width = `${from.width}px`;
-    clone.style.height = `${from.height}px`;
-    document.body.appendChild(clone);
-
-    const flight = clone.animate([
-      { transform: 'none' },
-      { transform: `translate(${to.left - from.left}px, ${to.top - from.top}px) scale(${to.width / from.width})` }
-    ], { duration: 380, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' });
-    const cleanup = () => clone.remove();
-    flight.onfinish = cleanup;
-    flight.oncancel = cleanup;
-  }
-
-  #isOnScreen(el) {
-    const r = el.getBoundingClientRect();
-    return r.width > 0 && r.bottom > 0 && r.top < window.innerHeight;
-  }
-
-  close() {
-    if (!this.#lightboxEl || !this.isOpen) return;
-    this.#flightToken++;
-    this.#settleSwipe();
-    if (!this.#carouselView) this.#flyOut();
-    this.#lightboxEl.classList.remove('flip-open', 'is-flying');
-    this.#state = LightboxState.CLOSED;
-
-    // Clear photo URL hash cleanly
-    if (window.history && typeof window.history.replaceState === 'function') {
-      try {
-        const cleanUrl = window.location.pathname + (window.location.search || '');
-        window.history.replaceState(null, '', cleanUrl);
-      } catch (_) {}
-    }
-    if (window.location && window.location.hash) {
-      window.location.hash = '';
-    }
-
-    const restoreTarget = this.#lastFocusedElement;
-    this.#carousel?.close();
-    this.#lightboxEl.classList.remove('open');
-    document.body.style.overflow = '';
-    if (restoreTarget && typeof restoreTarget.focus === 'function') {
-      restoreTarget.focus();
-    }
-  }
-
-  navigate(dir, { animate = true } = {}) {
-    if (!this.#images.length) return;
-    if (animate) this.#settleSwipe();
-    this.#currentIndex = (this.#currentIndex + dir + this.#images.length) % this.#images.length;
-    if (animate) this.#triggerFrameCrossfade(dir >= 0 ? 'next' : 'prev');
-    this.#updateView();
-  }
-
-  // ── Finger-following swipe (GSAP) ──
-  // The print slides inside its mat with the finger. Past a short distance or a quick flick
-  // it leaves and the next one arrives from the other side; otherwise it settles back.
-  #canFollowSwipe() {
-    if (!this.#gsap || this.#images.length < 2
-      || this.#transitionCoordinator.prefersReducedMotion) return false;
-    this.#pictureEl ??= this.#lightboxEl?.querySelector('.lightbox-picture') || null;
-    return Boolean(this.#pictureEl);
-  }
-
-  #settleSwipe() {
-    if (!this.#gsap || !this.#pictureEl) return;
-    this.#gsap.killTweensOf(this.#pictureEl);
-    this.#gsap.set(this.#pictureEl, { clearProps: 'transform,opacity' });
-  }
-
-  #finishSwipe(deltaX, velocityX) {
-    const gsap = this.#gsap;
-    const el = this.#pictureEl;
-    const width = el.offsetWidth || 320;
-    const flick = Math.abs(velocityX) > 0.45 && Math.sign(velocityX) === Math.sign(deltaX);
-    if (Math.abs(deltaX) < Math.max(45, Math.min(90, width * 0.22)) && !flick) {
-      gsap.to(el, { x: 0, duration: 0.32, ease: 'power3.out', clearProps: 'transform' });
+  toY(top, immediate = false) {
+    this.#travelling = Date.now() + (immediate ? 300 : 2500);
+    const arrived = () => { this.#travelling = Date.now() + 80; };
+    if (this.#lenis) {
+      this.#lenis.scrollTo(top, { immediate, duration: 1.4, easing: t => 1 - (1 - t) ** 4, onComplete: arrived });
       return;
     }
-    const side = Math.sign(deltaX);
-    gsap.to(el, {
-      x: side * width,
-      duration: 0.16,
-      ease: 'power2.in',
-      onComplete: () => {
-        this.navigate(side < 0 ? 1 : -1, { animate: false });
-        gsap.fromTo(el,
-          { x: -side * width * 0.4, opacity: 0.6 },
-          { x: 0, opacity: 1, duration: 0.36, ease: 'power3.out', clearProps: 'transform,opacity' });
-      }
-    });
-  }
-
-  #triggerFrameCrossfade(navDir = 'next') {
-    if (this.#imgEl && !this.#transitionCoordinator.prefersReducedMotion) {
-      this.#imgEl.setAttribute('data-nav-dir', navDir);
-      this.#imgEl.classList.remove('frame-crossfade');
-      void this.#imgEl.offsetWidth;
-      this.#imgEl.classList.add('frame-crossfade');
-    }
-  }
-
-  // A frame that is still downloading shows its small filmstrip thumb (usually already
-  // loaded) at full size, instead of leaving the previous photo under the new caption.
-  #showFrame(current, fullSrc) {
-    this.preload(current);
-    const pending = this.#preloadCache.get(fullSrc);
-    const ready = !pending || (pending.complete && pending.naturalWidth > 0);
-    if (ready || !current.thumbSrc || typeof pending.decode !== 'function') {
-      this.#sourceWebpEl.srcset = fullSrc;
-      return;
-    }
-    this.#sourceWebpEl.srcset = current.thumbSrc;
-    const swap = () => {
-      if (this.#images[this.#currentIndex] === current) this.#sourceWebpEl.srcset = fullSrc;
-    };
-    pending.decode().then(swap, swap);
-  }
-
-  #updateView() {
-    if (!this.#images.length) return;
-    const current = this.#images[this.#currentIndex];
-
-    if (this.#sourceWebpEl) {
-      this.#showFrame(current, current.webpSrc || current.src.replace(/\.jpe?g$/i, '.webp'));
-    }
-    if (this.#imgEl) {
-      this.#imgEl.src = current.src;
-      const catLabel = current.categoryLabel || 'PORTFOLIO';
-      const plateNo = current.plateNumber || `PLATE ${String(this.#currentIndex + 1).padStart(2, '0')}`;
-      const captionText = current.caption || 'Photograph';
-      this.#imgEl.alt = current.visualAlt || `${captionText} — ${catLabel} (${plateNo})`;
-    }
-    const hasCaption = Boolean(current.caption && current.caption.trim());
-    if (this.#titleEl) {
-      this.#titleEl.textContent = hasCaption ? current.caption : '';
-      this.#titleEl.style.display = hasCaption ? '' : 'none';
-    }
-    if (this.#counterEl) {
-      this.#counterEl.textContent = `${String(this.#currentIndex + 1).padStart(2, '0')} / ${String(this.#images.length).padStart(2, '0')}`;
-    }
-    if (this.#catBadgeEl && current.categoryLabel) {
-      this.#catBadgeEl.textContent = current.categoryLabel;
-    }
-
-    // ARIA live announcement
-    const announcer = document.getElementById('gallery-announcer');
-    if (announcer && current) {
-      const plate = current.plateNumber || `Plate ${this.#currentIndex + 1}`;
-      const caption = current.caption || 'Photo';
-      announcer.textContent = `${plate}: ${caption} (${this.#currentIndex + 1} of ${this.#images.length})`;
-    }
-
-    // Synchronize URL hash with active photo slug
-    const slug = (current.src && current.src.split('/').pop().replace(/\.[^.]+$/, '')) || String(this.#currentIndex + 1);
-    const newHash = `#photo-${slug}`;
-    if (window.location && window.location.hash !== newHash) {
-      window.location.hash = newHash;
-    }
-
-    this.#syncFilmstripActive();
-    this.#carousel?.show(this.#currentIndex);
-
-    // Preload and asynchronously decode ±2 adjacent frames for zero-latency browsing
-    const len = this.#images.length;
-    if (len > 1) {
-      const offsets = len > 3 ? [1, -1, 2, -2] : [1, -1];
-      offsets.forEach(offset => {
-        const idx = (this.#currentIndex + offset + len) % len;
-        this.preload(this.#images[idx]);
-      });
-    }
-  }
-
-  #renderFilmstrip() {
-    if (!this.#filmstripEl) return;
-    this.#filmstripEl.innerHTML = '';
-
-    this.#images.forEach((image, idx) => {
-      const thumb = document.createElement('button');
-      thumb.type = 'button';
-      const isActive = idx === this.#currentIndex;
-      thumb.className = 'filmstrip-thumb' + (isActive ? ' active' : '');
-      thumb.setAttribute('role', 'tab');
-      thumb.setAttribute('aria-selected', String(isActive));
-      thumb.setAttribute('aria-label', `View photo ${idx + 1}: ${image.caption || 'Untitled'}`);
-
-      const img = document.createElement('img');
-      const fullWebp = image.webpSrc || image.src.replace(/\.jpe?g$/i, '.webp');
-      img.src = image.thumbSrc || fullWebp;
-      img.alt = `Thumbnail preview for ${image.caption || 'plate'} (${image.plateNumber || String(idx + 1).padStart(2, '0')})`;
-      img.loading = 'lazy';
-      img.decoding = 'async';
-      img.onerror = () => { img.src = image.src; };
-
-      thumb.appendChild(img);
-      thumb.addEventListener('mouseenter', () => this.preload(image), { passive: true });
-      thumb.addEventListener('click', e => {
-        e.stopPropagation();
-        if (this.#currentIndex !== idx) {
-          const dir = idx > this.#currentIndex ? 'next' : 'prev';
-          this.#currentIndex = idx;
-          this.#triggerFrameCrossfade(dir);
-          this.#updateView();
-        }
-      });
-
-      this.#filmstripEl.appendChild(thumb);
-    });
-  }
-
-  #syncFilmstripActive() {
-    if (!this.#filmstripEl) return;
-    const thumbs = this.#filmstripEl.querySelectorAll('.filmstrip-thumb');
-    thumbs.forEach((thumb, idx) => {
-      const isActive = idx === this.#currentIndex;
-      thumb.classList.toggle('active', isActive);
-      thumb.setAttribute('aria-selected', String(isActive));
-      if (isActive) {
-        thumb.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
-      }
-    });
-  }
-
-  #handleHashChange() {
-    // Read the live hash, never evt.newURL: stepping through photos quickly queues several
-    // hashchange events, and replaying their stale URLs dragged the viewer back to photos
-    // already passed. A closed viewer ignores them, so a late event can't
-    // write #photo-… back into the address bar after close().
-    if (!this.isOpen) return;
-    const hash = window.location?.hash || '';
-    if (!hash || !hash.startsWith('#photo-')) {
-      if (this.isOpen) {
-        this.close();
-      }
-      return;
-    }
-
-    const current = this.#images[this.#currentIndex];
-    const currentSlug = (current?.src && current.src.split('/').pop().replace(/\.[^.]+$/, '')) || String(this.#currentIndex + 1);
-    if (`#photo-${currentSlug}` === hash) return;
-
-    const targetSlug = hash.replace(/^#photo-/, '').toLowerCase();
-    const foundIdx = this.#images.findIndex((img, idx) => {
-      const slug = (img.src && img.src.split('/').pop().replace(/\.[^.]+$/, '')) || String(idx + 1);
-      return slug.toLowerCase() === targetSlug;
-    });
-
-    if (foundIdx !== -1) {
-      this.#currentIndex = foundIdx;
-      this.#updateView();
-    }
-  }
-
-  #bindEvents() {
-    if (!this.#lightboxEl) return;
-
-    this.#lightboxEl.addEventListener('click', e => {
-      if (e.target === this.#lightboxEl || e.target.classList.contains('lightbox-stage')) {
-        this.close();
-      }
-    });
-
-    const closeBtn = document.getElementById('lightbox-close');
-    if (closeBtn) {
-      closeBtn.addEventListener('click', e => {
-        e.stopPropagation();
-        this.close();
-      });
-    }
-
-    const prevBtn = document.getElementById('lightbox-prev');
-    if (prevBtn) {
-      prevBtn.addEventListener('click', e => {
-        e.stopPropagation();
-        this.navigate(-1);
-      });
-    }
-
-    const nextBtn = document.getElementById('lightbox-next');
-    if (nextBtn) {
-      nextBtn.addEventListener('click', e => {
-        e.stopPropagation();
-        this.navigate(1);
-      });
-    }
-
-    window.addEventListener('hashchange', () => this.#handleHashChange());
-    window.addEventListener('popstate', () => this.#handleHashChange());
-
-    // Touch swipe navigation
-    let touchStartX = 0;
-    let touchStartY = 0;
-    let touchEndX   = 0;
-    let touchEndY   = 0;
-    let isMultiTouch = false;
-    // 'x' while the print follows the finger, 'y' for a vertical drag, null until decided
-    let swipeAxis = null;
-    let swipeVelX = 0;
-    let swipeLastX = 0;
-    let swipeLastT = 0;
-
-    this.#lightboxEl.addEventListener('touchstart', e => {
-      if (e.touches.length > 1) {
-        isMultiTouch = true;
-        if (swipeAxis === 'x') this.#settleSwipe();
-        swipeAxis = null;
-        return;
-      }
-      isMultiTouch = false;
-      swipeAxis = null;
-      swipeVelX = 0;
-      swipeLastX = e.touches[0].clientX;
-      swipeLastT = Date.now();
-      touchStartX = e.touches[0].clientX;
-      touchStartY = e.touches[0].clientY;
-      touchEndX   = touchStartX;
-      touchEndY   = touchStartY;
-    }, { passive: true });
-
-    this.#lightboxEl.addEventListener('touchmove', e => {
-      if (e.touches.length > 1) isMultiTouch = true;
-      if (e.touches.length === 1) {
-        touchEndX = e.touches[0].clientX;
-        touchEndY = e.touches[0].clientY;
-
-        if (!isMultiTouch && !this.#carouselView && this.#canFollowSwipe()) {
-          const deltaX = touchEndX - touchStartX;
-          const deltaY = touchEndY - touchStartY;
-          if (!swipeAxis && Math.hypot(deltaX, deltaY) > 8) {
-            swipeAxis = Math.abs(deltaX) > Math.abs(deltaY) * 1.2 ? 'x' : 'y';
-            if (swipeAxis === 'x') this.#gsap.killTweensOf(this.#pictureEl);
-          }
-          if (swipeAxis === 'x') {
-            const now = Date.now();
-            if (now > swipeLastT) swipeVelX = (touchEndX - swipeLastX) / (now - swipeLastT);
-            swipeLastX = touchEndX;
-            swipeLastT = now;
-            this.#gsap.set(this.#pictureEl, { x: deltaX });
-          }
-        }
-      }
-    }, { passive: true });
-
-    this.#lightboxEl.addEventListener('touchend', () => {
-      if (isMultiTouch) return;
-      const deltaX = touchEndX - touchStartX;
-      const deltaY = touchEndY - touchStartY;
-      // The row moves under the finger itself; only the swipe down to close stays here
-      if (this.#carouselView) {
-        if (deltaY > 80 && Math.abs(deltaX) < 60) this.close();
-        return;
-      }
-      if (swipeAxis === 'x') {
-        swipeAxis = null;
-        // A finger that stopped before lifting is a drop, not a flick
-        this.#finishSwipe(deltaX, Date.now() - swipeLastT > 80 ? 0 : swipeVelX);
-        return;
-      }
-      const absX   = Math.abs(deltaX);
-      const absY   = Math.abs(deltaY);
-
-      if (absX > 45 && absX > absY * 1.2) {
-        this.navigate(deltaX < 0 ? 1 : -1);
-      } else if (deltaY > 80 && absX < 60) {
-        this.close();
-      }
-    }, { passive: true });
-
-    // Keyboard shortcuts & Focus Trap
-    document.addEventListener('keydown', e => {
-      if (!this.isOpen) return;
-
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        // An enlarged print comes down first, then the viewer closes
-        if (this.#carousel?.closeFocus()) return;
-        this.close();
-        return;
-      }
-      if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        this.navigate(-1);
-        return;
-      }
-      if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        this.navigate(1);
-        return;
-      }
-      if (e.key === 'Tab') {
-        const focusable = Array.from(this.#lightboxEl.querySelectorAll('button:not([disabled])'));
-        if (!focusable.length) return;
-        const first = focusable[0];
-        const last  = focusable[focusable.length - 1];
-
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    });
+    if (typeof window.scrollTo !== 'function') return;
+    window.addEventListener('scrollend', arrived, { once: true });
+    window.scrollTo(immediate ? { top, behavior: 'instant' } : { top });
   }
 }
 
 
 /* ── 6. GALLERY PRESENTER ── */
 
+// "Selected Works": the tabs pick a category and one shared view (#works-view: the stage, the
+// caption, the counter and the arrows) shows it, moving into the open tab's panel. This class
+// owns which photo is current; WorksCarousel (section 8h) draws the row and reports where it
+// lands. Without WebGL2, or after a lost GPU context, each panel's .works-row takes the
+// stage's place: the same photos as a plain sideways-scrolling strip.
 class GalleryPresenter {
   #repository;
-  #transitionCoordinator;
-  #lightbox;
-  #revealObserver = null;
-  #renderedCategories = new Set();
+  #galleryEl;
+  #viewEl;
+  #stageEl;
+  #titleEl;
+  #counterEl;
+  #altEl;
+  #announcerEl;
+  #photos = [];
+  #index = 0;
+  #shownCategory = null;
+  // Each category reopens on the photo it was left on
+  #lastIndex = new Map();
+  #carousel = null;
+  #rowFrame = 0;
+  #smoothScroll;
 
-  constructor(repository, transitionCoordinator, lightbox) {
-    this.#repository            = repository;
-    this.#transitionCoordinator = transitionCoordinator;
-    this.#lightbox              = lightbox;
+  constructor(repository, smoothScroll) {
+    this.#repository  = repository;
+    this.#smoothScroll = smoothScroll;
+    this.#galleryEl   = document.getElementById('gallery');
+    this.#viewEl      = document.getElementById('works-view');
+    this.#stageEl     = document.getElementById('works-stage');
+    this.#titleEl     = document.getElementById('works-title');
+    this.#counterEl   = document.getElementById('works-counter');
+    this.#altEl       = document.getElementById('works-alt');
+    this.#announcerEl = document.getElementById('gallery-announcer');
 
-    this.#setupIntersectionObserver();
+    // The carousel starts a moment after first paint; until then its empty stage holds the
+    // place, so the plain strip never flashes first
+    if (typeof WebGL2RenderingContext !== 'undefined') this.#galleryEl?.classList.add('has-carousel');
+
     this.#populateStaticCounts();
     this.#bindControls();
-    this.#bindHeroFloatingFrames();
+    this.#bindView();
+    this.#bindHeroFrames();
     this.#initDefaultView();
   }
 
@@ -977,63 +533,124 @@ class GalleryPresenter {
     return activeTab ? activeTab.dataset.tab : 'events';
   }
 
-  switchTab(cat, animate = true, updateHistory = true) {
+  get currentIndex() {
+    return this.#index;
+  }
+
+  get #carouselView() {
+    return Boolean(this.#galleryEl?.classList.contains('has-carousel'));
+  }
+
+  switchTab(cat, updateHistory = true, index = null) {
     if (!this.#repository.isValidCategory(cat)) return;
-    const categories = this.#repository.getCategories();
-    const prevIdx = categories.indexOf(this.activeCategory);
-    const nextIdx = categories.indexOf(cat);
-    const whipDir = nextIdx >= prevIdx ? '1' : '-1';
 
-    const performSwitch = () => {
-      document.querySelectorAll('.cat-tab').forEach(tab => {
-        const isActive = tab.dataset.tab === cat;
-        tab.classList.toggle('active', isActive);
-        tab.setAttribute('aria-selected', String(isActive));
-        tab.tabIndex = isActive ? 0 : -1;
-      });
+    document.querySelectorAll('.cat-tab').forEach(tab => {
+      const isActive = tab.dataset.tab === cat;
+      tab.classList.toggle('active', isActive);
+      tab.setAttribute('aria-selected', String(isActive));
+      tab.tabIndex = isActive ? 0 : -1;
+    });
+    document.querySelectorAll('.cat-panel').forEach(panel => {
+      panel.classList.toggle('active', panel.id === 'panel-' + cat);
+    });
 
-      document.querySelectorAll('.cat-panel').forEach(panel => {
-        panel.classList.remove('active');
-        panel.removeAttribute('data-whip-dir');
-      });
+    this.#showCategory(cat, index);
 
-      const panel = document.getElementById('panel-' + cat);
-      if (panel) {
-        if (animate && prevIdx !== nextIdx) {
-          panel.setAttribute('data-whip-dir', whipDir);
-        }
-        panel.classList.add('active');
-      }
-
-      this.#ensureRendered(cat);
-
-      if (window.location && typeof history !== 'undefined') {
-        const url = new URL(window.location.href);
-        const currentParam = url.searchParams.get('tab');
-        if (currentParam !== cat) {
-          url.searchParams.set('tab', cat);
-          if (updateHistory && typeof history.pushState === 'function') {
-            history.pushState({ tab: cat }, '', url);
-          } else if (typeof history.replaceState === 'function') {
-            history.replaceState({ tab: cat }, '', url);
-          }
+    if (window.location && typeof history !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('tab') !== cat) {
+        url.searchParams.set('tab', cat);
+        // The hash names a photo of the category being left
+        url.hash = '';
+        if (updateHistory && typeof history.pushState === 'function') {
+          history.pushState({ tab: cat }, '', url);
+        } else if (typeof history.replaceState === 'function') {
+          history.replaceState({ tab: cat }, '', url);
         }
       }
-    };
-
-    performSwitch();
-  }
-
-  renderCategory(cat) {
-    const photos = this.#repository.getPhotos(cat);
-    this.#buildGridDOM('grid-' + cat, photos);
-    this.#renderedCategories.add(cat);
-  }
-
-  #ensureRendered(cat) {
-    if (!this.#renderedCategories.has(cat)) {
-      this.renderCategory(cat);
     }
+  }
+
+  // Steps through the open category, wrapping round at both ends
+  step(dir) {
+    const n = this.#photos.length;
+    if (n) this.select((this.#index + dir + n) % n);
+  }
+
+  select(index, { move = true, announce = true } = {}) {
+    if (!this.#photos.length) return;
+    this.#index = Math.max(0, Math.min(index, this.#photos.length - 1));
+    this.#lastIndex.set(this.#shownCategory, this.#index);
+    const photo = this.#photos[this.#index];
+    const position = `${this.#index + 1} of ${this.#photos.length}`;
+
+    if (this.#titleEl) this.#titleEl.textContent = photo.caption;
+    if (this.#counterEl) {
+      const pad = n => String(n).padStart(2, '0');
+      this.#counterEl.textContent = `${pad(this.#index + 1)} / ${pad(this.#photos.length)}`;
+    }
+    const description = photo.alt ? `${photo.caption}: ${photo.alt}` : photo.caption;
+    if (this.#altEl) this.#altEl.textContent = `${description} (${position})`;
+    if (announce && this.#announcerEl) this.#announcerEl.textContent = `${description} (${position})`;
+
+    if (!move) return;
+    if (this.#carouselView) this.#carousel?.show(this.#index);
+    else this.#scrollRowTo(this.#index);
+  }
+
+  // The row takes over as the view. An inactive carousel (no WebGL2) leaves the strip.
+  attachCarousel(carousel) {
+    if (!carousel?.active) {
+      this.#fallBackToRow();
+      return;
+    }
+    this.#carousel = carousel;
+    carousel.onPass = index => this.select(index, { move: false, announce: false });
+    carousel.onSettle = index => this.select(index, { move: false });
+    carousel.onLost = () => this.#fallBackToRow();
+    carousel.open(this.#photos, this.#index);
+  }
+
+  // The page scrolled this far past the held frame (ScrollMotionController)
+  driveByScroll(delta) {
+    this.#carousel?.drive(delta);
+  }
+
+  #reveal(immediate = false) {
+    // While the frame can hold still, its start is the place to be: the whole view fits there
+    const held = document.documentElement.classList.contains('has-scenes') && this.#carouselView;
+    if (held) this.#smoothScroll?.to(this.#galleryEl, { immediate });
+    else this.#smoothScroll?.to(this.#viewEl?.parentElement, { block: 'center', immediate });
+  }
+
+  #fallBackToRow() {
+    this.#carousel = null;
+    this.#galleryEl?.classList.remove('has-carousel');
+    this.#buildRow(this.#shownCategory, this.#photos);
+    this.#scrollRowTo(this.#index, 'instant');
+    // The frame no longer holds still, so the page is shorter
+    window.ScrollTrigger?.refresh();
+  }
+
+  #showCategory(cat, index) {
+    const target = index ?? this.#lastIndex.get(cat) ?? 0;
+    if (cat === this.#shownCategory) {
+      if (index !== null) this.select(target);
+      return;
+    }
+    this.#shownCategory = cat;
+    this.#photos = this.#repository.getPhotos(cat);
+    const panel = document.getElementById('panel-' + cat);
+    if (panel && this.#viewEl) panel.appendChild(this.#viewEl);
+    const label = this.#photos[0]?.categoryLabel;
+    if (label) {
+      this.#stageEl?.setAttribute('aria-label',
+        `${label} photos. Left and right arrow keys move between them, Enter enlarges.`);
+    }
+    if (!this.#carouselView) this.#buildRow(cat, this.#photos);
+    this.select(target, { move: false, announce: false });
+    if (this.#carouselView) this.#carousel?.open(this.#photos, this.#index);
+    else this.#scrollRowTo(this.#index, 'instant');
   }
 
   #populateStaticCounts() {
@@ -1046,226 +663,73 @@ class GalleryPresenter {
     });
   }
 
-  #setupIntersectionObserver() {
-    if (!('IntersectionObserver' in window) || this.#transitionCoordinator.prefersReducedMotion) {
-      return;
-    }
-    this.#revealObserver = new IntersectionObserver((entries, observer) => {
-      // Everything entering in the same frame forms one wave, ordered top-left to
-      // bottom-right; the stagger is capped so fast scrollers never wait on a card.
-      const arriving = entries
-        .filter(entry => entry.isIntersecting)
-        .sort((a, b) => (a.boundingClientRect.top - b.boundingClientRect.top)
-          || (a.boundingClientRect.left - b.boundingClientRect.left));
-      arriving.forEach((entry, i) => {
-        const el = entry.target;
-        el.style.setProperty?.('--reveal-delay', `${Math.min(i, 5) * 70}ms`);
-        el.classList.add('is-revealed');
-        // Panels toggle display:none, which would restart these entrance animations on every
-        // tab switch; once played, they are switched off for good.
-        el.addEventListener?.('animationend', () => el.classList.add('rise-done'), { once: true });
-        observer.unobserve(el);
-      });
-    }, { threshold: 0.08, rootMargin: '0px 0px 40px 0px' });
-  }
+  // ── The plain strip (no WebGL2) ──
 
-  // Story layout: leads need a story of at least 3; stories over 11 show 9 (fills the rows
-  // on both the 3-column desktop and the 2-column phone grid) until "Show all" is pressed.
-  static #LEAD_MIN = 3;
-  static #FOLD_OVER = 11;
-  static #FOLD_SHOWN = 9;
+  #buildRow(cat, photos) {
+    const row = document.getElementById('row-' + cat);
+    if (!row || row.dataset.built === 'true') return;
+    row.dataset.built = 'true';
+    row.innerHTML = '';
+    row.tabIndex = 0;
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', `${photos[0]?.categoryLabel || 'Category'} photos`);
 
-  #buildStoryHeader(title, count, isFirst) {
-    const header = document.createElement('div');
-    header.className = isFirst ? 'story-head is-first' : 'story-head';
-
-    const heading = document.createElement('h3');
-    heading.className = 'story-title';
-    heading.textContent = title || 'Untitled';
-
-    const meta = document.createElement('p');
-    meta.className = 'story-count';
-    meta.textContent = `${count} ${count === 1 ? 'photo' : 'photos'}`;
-
-    header.appendChild(heading);
-    header.appendChild(meta);
-    return header;
-  }
-
-  #buildGridDOM(gridId, photos) {
-    const grid = document.getElementById(gridId);
-    if (!grid) return;
-
-    grid.innerHTML = '';
-    if (!photos.length) return;
-
-    const storyCounts = new Map();
     photos.forEach(asset => {
-      const key = PortfolioRepository.storyKey(asset);
-      storyCounts.set(key, (storyCounts.get(key) || 0) + 1);
-    });
-    let currentStory = null;
-    let posInStory = 0;
-    let folded = [];
-
-    photos.forEach((asset, idx) => {
-      const storyKey = PortfolioRepository.storyKey(asset);
-      const storySize = storyCounts.get(storyKey);
-      if (storyKey !== currentStory) {
-        currentStory = storyKey;
-        posInStory = 0;
-        const header = this.#buildStoryHeader(asset.caption, storyCounts.get(storyKey), idx === 0);
-        if (this.#revealObserver && !this.#transitionCoordinator.prefersReducedMotion) {
-          this.#revealObserver.observe(header);
-        } else {
-          header.classList.add('is-revealed');
-        }
-        grid.appendChild(header);
-      }
-
       const figure = document.createElement('figure');
-      figure.className = 'photo-item';
-      // A story of three or more opens on one large lead print
-      const isLead = posInStory === 0 && storySize >= GalleryPresenter.#LEAD_MIN;
-      if (isLead) figure.classList.add('is-lead');
-      // Very long stories show their first rows and fold the rest behind "Show all"
-      if (storySize > GalleryPresenter.#FOLD_OVER && posInStory >= GalleryPresenter.#FOLD_SHOWN) {
-        figure.classList.add('is-folded');
-        folded.push(figure);
-      }
-      posInStory += 1;
-
-      if (!this.#revealObserver || this.#transitionCoordinator.prefersReducedMotion) {
-        figure.classList.add('is-revealed');
-      } else {
-        this.#revealObserver.observe(figure);
-      }
-
+      figure.className = 'works-print';
       const picture = document.createElement('picture');
-      picture.className = asset.orientation === 'portrait' ? 'photo-frame is-portrait' : 'photo-frame';
-      // The tiny filmstrip thumb doubles as a low-res placeholder while the grid image loads
-      picture.style.setProperty?.('--ph-image', `url("${asset.thumbSrc}")`);
-      const sourceWebp = document.createElement('source');
-      sourceWebp.srcset = asset.gridSrcset(isLead && !LITE_DEVICE);
-      // Rough share of the viewport a print's cell takes (2 columns, 3 from 1024px)
-      sourceWebp.sizes = isLead ? '(min-width: 1024px) 60vw, 80vw' : '(min-width: 1024px) 28vw, 45vw';
-      sourceWebp.type = 'image/webp';
-
+      const source = document.createElement('source');
+      source.srcset = asset.gridSrc;
+      source.type = 'image/webp';
       const img = document.createElement('img');
       img.src = asset.src;
-      img.alt = asset.visualAlt || `${asset.caption} — ${asset.categoryLabel} (${asset.plateNumber})`;
+      img.alt = asset.visualAlt;
       img.width = asset.orientation === 'portrait' ? 800 : 1200;
-      img.height = asset.orientation === 'portrait' ? 1000 : 800;
+      img.height = asset.orientation === 'portrait' ? 1200 : 800;
       img.loading = 'lazy';
       img.decoding = 'async';
-      const describedAlt = img.alt;
       img.onerror = () => {
-        img.alt = 'Photograph currently being preserved in archive';
-        // Grid derivative missing: retry once with the full-size WebP
-        if (sourceWebp.srcset !== asset.webpSrc) sourceWebp.srcset = asset.webpSrc;
+        // The 960px derivative is missing: use the full-size WebP once
+        if (source.srcset !== asset.webpSrc) source.srcset = asset.webpSrc;
       };
-
-      const markLoaded = () => {
-        img.alt = describedAlt;
-        img.classList.add('is-loaded');
-        figure.classList.add('has-image');
-      };
-      if (img.complete && img.naturalWidth) {
-        markLoaded();
-      } else {
-        img.addEventListener('load', markLoaded);
-      }
-
-      picture.appendChild(sourceWebp);
+      picture.appendChild(source);
       picture.appendChild(img);
-
-      const figcaption = document.createElement('figcaption');
-      figcaption.className = 'photo-overlay';
-
-      const label = document.createElement('span');
-      label.className = 'photo-label';
-      label.textContent = asset.caption;
-
-      figcaption.appendChild(label);
       figure.appendChild(picture);
-      figure.appendChild(figcaption);
+      row.appendChild(figure);
+    });
 
-      figure.addEventListener('mouseenter', () => this.#lightbox.preload(asset), { passive: true });
-      // Touch has no hover: start fetching the full-size frame as soon as the finger lands
-      figure.addEventListener('pointerdown', () => this.#lightbox.preload(asset), { passive: true });
-      figure.addEventListener('focus', () => this.#lightbox.preload(asset));
-      const activate = () => this.#lightbox.open(photos, idx, figure);
-      figure.addEventListener('click', activate);
-      figure.tabIndex = 0;
-      figure.setAttribute('role', 'button');
-      figure.setAttribute('aria-label', `View photo: ${asset.caption} (${asset.plateNumber})`);
-      figure.addEventListener('keydown', e => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          activate();
-        }
+    row.addEventListener('scroll', () => {
+      if (this.#rowFrame || cat !== this.#shownCategory) return;
+      this.#rowFrame = requestAnimationFrame(() => {
+        this.#rowFrame = 0;
+        this.#readRow(row);
       });
+    }, { passive: true });
+  }
 
-      grid.appendChild(figure);
-
-      if (folded.length && posInStory === storySize) {
-        grid.appendChild(this.#buildStoryMore(folded, storySize));
-        folded = [];
+  #readRow(row) {
+    const middle = row.scrollLeft + row.clientWidth / 2;
+    let best = this.#index;
+    let bestDistance = Infinity;
+    Array.from(row.children).forEach((figure, i) => {
+      const distance = Math.abs(figure.offsetLeft + figure.offsetWidth / 2 - middle);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = i;
       }
     });
+    if (best !== this.#index) this.select(best, { move: false, announce: false });
   }
 
-  #buildStoryMore(folded, total) {
-    const more = document.createElement('button');
-    more.type = 'button';
-    more.className = 'story-more btn-editorial btn-editorial-secondary btn-specular';
-    // The label has its own span so updating it never removes the rim light canvas
-    const label = document.createElement('span');
-    more.appendChild(label);
-    const sync = open => {
-      label.textContent = open ? 'Show fewer photos' : `Show all ${total} photos`;
-      more.setAttribute('aria-expanded', String(open));
-    };
-    sync(false);
-    more.addEventListener('click', () => {
-      const open = more.getAttribute('aria-expanded') !== 'true';
-      const playFlip = this.#captureFlip(more);
-      folded.forEach(fig => fig.classList.toggle('is-folded', !open));
-      sync(open);
-      if (open) {
-        folded[0]?.focus({ preventScroll: true });
-      } else {
-        // The rows above the button just collapsed: keep the button, not empty space, in view
-        more.scrollIntoView?.({ block: 'center', behavior: 'instant' });
-      }
-      playFlip?.();
-    });
-    return more;
+  #scrollRowTo(index, behavior) {
+    const row = document.getElementById('row-' + this.#shownCategory);
+    const figure = row?.children[index];
+    if (!figure || typeof row.scrollTo !== 'function') return;
+    const left = figure.offsetLeft + figure.offsetWidth / 2 - row.clientWidth / 2;
+    row.scrollTo(behavior ? { left, behavior } : { left });
   }
 
-  // With GSAP's Flip, the button and everything after it glide to their new places when a
-  // story unfolds or folds, instead of jumping. Returns null when Flip is unavailable.
-  #captureFlip(more) {
-    const gsap = typeof window !== 'undefined' ? window.gsap : null;
-    const Flip = typeof window !== 'undefined' ? window.Flip : null;
-    const grid = more.parentElement;
-    if (!gsap || !Flip || !grid || this.#transitionCoordinator.prefersReducedMotion) return null;
-    const targets = [more];
-    for (let el = more.nextElementSibling; el; el = el.nextElementSibling) {
-      if (!el.classList.contains('is-folded')) targets.push(el);
-    }
-    gsap.registerPlugin(Flip);
-    const state = Flip.getState(targets);
-    return () => {
-      // `is-flipping` switches off the cards' own transform transitions, which would lag the tween
-      grid.classList.add('is-flipping');
-      const done = () => {
-        grid.classList.remove('is-flipping');
-        gsap.set(targets, { clearProps: 'transform' });
-      };
-      Flip.from(state, { duration: 0.55, ease: 'power3.out', onComplete: done, onInterrupt: done });
-    };
-  }
+  // ── Controls ──
 
   #bindControls() {
     document.querySelectorAll('.cat-tab[data-tab]').forEach(tab => {
@@ -1296,34 +760,42 @@ class GalleryPresenter {
     window.addEventListener('popstate', e => {
       const tab = e?.state?.tab || new URLSearchParams(window.location?.search || '').get('tab');
       if (tab && this.#repository.isValidCategory(tab) && tab !== this.activeCategory) {
-        this.switchTab(tab, true, false);
+        this.switchTab(tab, false);
       }
+    });
+    window.addEventListener('hashchange', () => this.#openHashPhoto());
+  }
+
+  #bindView() {
+    document.getElementById('works-prev')?.addEventListener('click', () => this.step(-1));
+    document.getElementById('works-next')?.addEventListener('click', () => this.step(1));
+
+    // Keys work anywhere inside a panel: on the stage, the strip or the arrow buttons
+    document.querySelectorAll('.cat-panel').forEach(panel => {
+      panel.addEventListener('keydown', e => {
+        if (e.altKey || e.ctrlKey || e.metaKey) return;
+        const onStage = e.target === this.#stageEl;
+        if (e.key === 'ArrowRight') this.step(1);
+        else if (e.key === 'ArrowLeft') this.step(-1);
+        else if (e.key === 'Home') this.select(0);
+        else if (e.key === 'End') this.select(this.#photos.length - 1);
+        else if (onStage && (e.key === 'Enter' || e.key === ' ')) this.#carousel?.toggleFocus();
+        else if (e.key !== 'Escape' || !this.#carousel?.closeFocus()) return;
+        e.preventDefault();
+      });
     });
   }
 
-  #bindHeroFloatingFrames() {
+  // A hero card opens its category on that photo and brings the row into view
+  #bindHeroFrames() {
     document.querySelectorAll('.hero-frame').forEach(frame => {
       const handler = () => {
         const cat = frame.dataset.cat;
-        const slug = (frame.dataset.slug || '').toLowerCase();
-        const idx = parseInt(frame.dataset.idx, 10) || 0;
-        const photos = this.#repository.getPhotos(cat);
-        if (!photos.length) return;
-
-        let targetIdx = idx;
-        if (slug) {
-          const found = photos.findIndex(p => {
-            const s = (p.src && p.src.split('/').pop().replace(/\.[^.]+$/, '')) || '';
-            return s.toLowerCase() === slug;
-          });
-          if (found !== -1) targetIdx = found;
-        }
-
-        // Keep ?tab= on the photo's category so a copied #photo- link reopens this exact photo
-        if (cat !== this.activeCategory && this.#repository.isValidCategory(cat)) {
-          this.switchTab(cat, false, false);
-        }
-        this.#lightbox.open(photos, Math.min(targetIdx, photos.length - 1), frame);
+        const index = this.#findBySlug(cat, frame.dataset.slug);
+        if (index === -1) return;
+        this.switchTab(cat, false, index);
+        this.#reveal();
+        this.#stageEl?.focus({ preventScroll: true });
       };
 
       frame.addEventListener('click', handler);
@@ -1336,44 +808,44 @@ class GalleryPresenter {
     });
   }
 
+  #findBySlug(cat, slug) {
+    const wanted = (slug || '').toLowerCase();
+    return this.#repository.getPhotos(cat).findIndex(photo =>
+      photo.src.split('/').pop().replace(/\.[^.]+$/, '').toLowerCase() === wanted);
+  }
+
   #initDefaultView() {
     const requestedTab = new URLSearchParams(window.location?.search || '').get('tab');
     const startCat = (requestedTab && this.#repository.isValidCategory(requestedTab))
       ? requestedTab
       : this.activeCategory;
-    this.switchTab(startCat, false, false);
+    const hash = window.location?.hash || '';
+    this.switchTab(startCat, false);
     if (window.location && history?.replaceState) {
       const url = new URL(window.location.href);
       url.searchParams.set('tab', startCat);
+      url.hash = hash;
       history.replaceState({ tab: startCat }, '', url);
     }
-    this.#initHashPhoto();
+    this.#openHashPhoto();
   }
 
-  #initHashPhoto() {
+  // Links shared from the old photo viewer (#photo-<file name>) land on the same photo here
+  #openHashPhoto() {
     const hash = window.location?.hash || '';
-    if (!hash || !hash.startsWith('#photo-')) return;
-    const targetSlug = hash.replace(/^#photo-/, '').toLowerCase();
+    if (!hash.startsWith('#photo-')) return;
+    const slug = hash.replace(/^#photo-/, '');
 
-    // File names repeat across categories (Pre-Debut and Events share EYSI-7-3, 8-3, …), so the
-    // category in ?tab= decides first; the lightbox and hero keep ?tab= in sync with the photo.
-    const requestedTab = new URLSearchParams(window.location?.search || '').get('tab');
+    // File names repeat across categories (Pre-Debut and Events share EYSI-7-3, 8-3, …), so
+    // the open category, which ?tab= chose, is searched first
     const categories = this.#repository.getCategories();
-    const ordered = this.#repository.isValidCategory(requestedTab)
-      ? [requestedTab, ...categories.filter(c => c !== requestedTab)]
-      : categories;
-
+    const ordered = [this.activeCategory, ...categories.filter(cat => cat !== this.activeCategory)];
     for (const cat of ordered) {
-      const photos = this.#repository.getPhotos(cat);
-      const idx = photos.findIndex((p, i) => {
-        const s = (p.src && p.src.split('/').pop().replace(/\.[^.]+$/, '')) || String(i + 1);
-        return s.toLowerCase() === targetSlug;
-      });
-      if (idx !== -1) {
-        this.switchTab(cat, false);
-        this.#lightbox.open(photos, idx, null);
-        return;
-      }
+      const index = this.#findBySlug(cat, slug);
+      if (index === -1) continue;
+      this.switchTab(cat, false, index);
+      this.#reveal(true);
+      return;
     }
   }
 }
@@ -1388,8 +860,10 @@ class TelemetryHudController {
   #bttBtn;
   #currentSectionId = null;
   #lastScrollY = 0;
+  #smoothScroll;
 
-  constructor() {
+  constructor(smoothScroll) {
+    this.#smoothScroll = smoothScroll;
     this.#navEl      = document.getElementById('navbar');
     this.#navLinks   = Array.from(document.querySelectorAll('.nav-link[data-section]'));
     this.#sections   = this.#navLinks
@@ -1413,7 +887,7 @@ class TelemetryHudController {
       } else if (scrollY < this.#lastScrollY - 6 || scrollY <= 50) {
         this.#navEl.classList.remove('nav-hidden');
       }
-      // Lets the pinned gallery tabs sit at the very top while the nav is away
+      // Lets the reading line move up into the nav's place
       document.documentElement.classList.toggle('nav-away', this.#navEl.classList.contains('nav-hidden'));
     }
     if (this.#bttBtn) {
@@ -1422,21 +896,25 @@ class TelemetryHudController {
     if (scrollY <= 80 && this.#currentSectionId !== 'hero') {
       this.#setActiveSection('hero');
     }
-    this.#lastScrollY = scrollY;
+    // A glide moves a few pixels per frame, so small steps add up until they mean something
+    if (Math.abs(scrollY - this.#lastScrollY) > 6) this.#lastScrollY = scrollY;
   }
 
   #setupScrollspy() {
     if (!this.#sections.length) return;
     if (typeof IntersectionObserver !== 'undefined') {
+      // The held hero stays put under About, so several sections can be in the band at once:
+      // the furthest one down the page is the one on top
+      const inBand = new Set();
       const observer = new IntersectionObserver((entries) => {
         entries.forEach(entry => {
-          if (entry.isIntersecting) {
-            this.#setActiveSection(entry.target.id);
-          }
+          if (entry.isIntersecting) inBand.add(entry.target);
+          else inBand.delete(entry.target);
         });
+        const top = this.#sections.filter(section => inBand.has(section)).pop();
+        if (top) this.#setActiveSection(top.id);
       }, {
-        rootMargin: '-20% 0px -60% 0px',
-        threshold: 0.1
+        rootMargin: '-20% 0px -60% 0px'
       });
       this.#sections.forEach(sec => observer.observe(sec));
     }
@@ -1453,7 +931,7 @@ class TelemetryHudController {
   #bindScroll() {
     if (this.#bttBtn) {
       this.#bttBtn.addEventListener('click', () => {
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        this.#smoothScroll?.toY(0);
       });
     }
 
@@ -1474,6 +952,7 @@ class TelemetryHudController {
 /* ── 8. EDITORIAL MONOGRAPH MOTION CONTROLLER ── */
 
 class EditorialMotionController {
+  #curtain;
   #aboutSection;
   #aboutWrap;
   #gallerySection;
@@ -1482,7 +961,8 @@ class EditorialMotionController {
   #footerSection;
   #transitionCoordinator;
 
-  constructor(transitionCoordinator) {
+  constructor(transitionCoordinator, curtain) {
+    this.#curtain = curtain;
     this.#transitionCoordinator = transitionCoordinator;
     this.#aboutSection   = document.getElementById('about');
     this.#aboutWrap      = document.querySelector('.about-wrap');
@@ -1649,7 +1129,7 @@ class EditorialMotionController {
     }
     // Every hero entrance keyframe has finished by then (the fan cards are placed by
     // HeroFanController and have none)
-    setTimeout(settle, 1650);
+    this.#curtain.whenLifting(() => setTimeout(settle, 1650));
   }
 }
 
@@ -1708,8 +1188,10 @@ class HeroFanController {
   #motif = null;
   #motifToken = 0;
   #scatter = 0;
+  #curtain;
 
-  constructor(transitionCoordinator) {
+  constructor(transitionCoordinator, curtain) {
+    this.#curtain = curtain;
     this.#transitionCoordinator = transitionCoordinator;
     this.#stage = document.querySelector('.hero-deck');
     if (!this.#stage || typeof requestAnimationFrame !== 'function') return;
@@ -2183,7 +1665,7 @@ class HeroFanController {
     const delay = typeof getComputedStyle === 'function'
       ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--motion-delay-deck')) || 380
       : 380;
-    setTimeout(() => {
+    this.#curtain.whenLifting(() => setTimeout(() => {
       if (typeof IntersectionObserver !== 'function') {
         this.#play();
         return;
@@ -2194,7 +1676,7 @@ class HeroFanController {
         this.#play();
       }, { rootMargin: `0px 0px -${100 - HeroFanController.#OPTIONS.viewportStart}% 0px` });
       observer.observe(this.#stage);
-    }, delay);
+    }, delay));
   }
 
   #watchSize() {
@@ -2306,37 +1788,66 @@ class HeroFanController {
 }
 
 
-/* ── 8c. SCROLL-LINKED MOTION (GSAP ScrollTrigger) ── */
+/* ── 8c. SCROLL SCENES (GSAP ScrollTrigger) ── */
 
-// The "scroll story" (owner request, 2026-11-30): moments tied to the scroll position itself
-// rather than to a timer. A bronze reading line tracks the page; the hero eases back and its
-// fan is thrown apart as the page leaves it; section headings rise letter by letter and the
-// About bio and closing tagline light up word by word as they arrive; the Coverage prices
-// count up once. GSAP is optional. Without it, or with reduced motion, the CSS versions stay
-// in charge (the reading line still tracks the page, without its glide).
+// The page as one continuous take (owner request, 2026-12-27: the cinematic-scroll-storytelling
+// skill at full strength). Every scene is tied to the scroll position and runs backwards too.
+//   Opening   the hero holds still, its lines leave upwards and its fan is thrown apart while
+//             About slides over it like a sheet
+//   Portrait  About holds still: the portrait straightens and settles, then the bio lights up
+//   Gallery   the frame holds still while the page scrolls the row of photos past
+//   Coverage  three cards stack; each one recedes as the next arrives, its price still showing
+//   Closing   the tagline comes forward word by word, then the button; the footer rises last
+// Holding still is plain CSS position: sticky under html.has-scenes, never a GSAP pin, so
+// nothing is re-parented and phones keep their native scrolling. Narrow or short windows drop
+// the opening, portrait and closing holds and keep the rest. Without GSAP, or with reduced
+// motion, html.has-scenes is never set and the page is an ordinary one.
 class ScrollMotionController {
+  static #WIDE = '(min-width: 960px) and (min-height: 640px)';
+  static #MOTION = '(prefers-reduced-motion: no-preference)';
+
   #gsap = (typeof window !== 'undefined' && window.gsap) || null;
   #heroFan;
+  #gallery;
+  #smoothScroll;
 
-  constructor(heroFan = null) {
+  // Called before first paint, so the taller scenes never make a loaded page jump
+  static prepare() {
+    const ready = typeof window !== 'undefined' && window.gsap && window.ScrollTrigger
+      && window.matchMedia(ScrollMotionController.#MOTION).matches;
+    if (ready) document.documentElement.classList.add('has-scenes');
+  }
+
+  constructor(heroFan = null, gallery = null, smoothScroll = null) {
     this.#heroFan = heroFan;
+    this.#gallery = gallery;
+    this.#smoothScroll = smoothScroll;
     const ScrollTrigger = typeof window !== 'undefined' ? window.ScrollTrigger : null;
     if (!this.#gsap || !ScrollTrigger) return;
     this.#gsap.registerPlugin(ScrollTrigger);
 
     this.#readingLine();
-    const media = this.#gsap.matchMedia();
-    // Wide screens only: on phones the deck sits below the text, so the hero is still
-    // being read while it scrolls and must not fade.
-    media.add('(prefers-reduced-motion: no-preference) and (min-width: 960px)', () => this.#heroExit());
-    media.add('(prefers-reduced-motion: no-preference)', () => {
-      this.#fanScatter();
-      this.#headingRise();
-      const undoBio = this.#wordReveal(document.querySelector('.about-bio'), document.querySelector('.about-wrap'), 'clamp(top 88%)', 'clamp(top 52%)');
-      const undoClosing = this.#wordReveal(document.querySelector('#closing .closing-line'), document.getElementById('closing'), 'clamp(top 88%)', 'clamp(top 48%)');
-      this.#priceCount();
-      return () => { undoBio?.(); undoClosing?.(); };
+    this.#gsap.matchMedia().add({
+      wide: `${ScrollMotionController.#MOTION} and ${ScrollMotionController.#WIDE}`,
+      moving: ScrollMotionController.#MOTION,
+    }, context => {
+      const { wide, moving } = context.conditions;
+      if (!moving) return undefined;
+      document.documentElement.classList.add('has-scenes');
+      const undo = [
+        wide ? this.#opening() : this.#fanScatter(),
+        wide ? this.#portrait() : this.#portraitDrift(),
+        this.#galleryRun(),
+        this.#coverage(),
+        wide ? this.#closing() : this.#closingWords(),
+        this.#footerRise(),
+      ];
+      return () => {
+        document.documentElement.classList.remove('has-scenes');
+        undo.forEach(fn => fn?.());
+      };
     });
+    document.fonts?.ready?.then(() => ScrollTrigger.refresh());
   }
 
   // A 2px bronze line across the top of the window, as long as the page read so far. It sits
@@ -2362,18 +1873,36 @@ class ScrollMotionController {
     });
   }
 
-  #heroExit() {
-    const inner = document.querySelector('#hero .hero-inner');
-    if (!inner) return;
-    this.#gsap.to(inner, {
-      y: -56,
-      opacity: 0.15,
-      ease: 'none',
-      scrollTrigger: { trigger: '#hero', start: 'top top', end: 'bottom top', scrub: true }
+  // ── Opening ──
+
+  #opening() {
+    const about = document.getElementById('about');
+    const hero = document.getElementById('hero');
+    if (!about || !hero) return undefined;
+    const q = this.#gsap.utils.selector(hero);
+    const timeline = this.#gsap.timeline({
+      defaults: { ease: 'none' },
+      scrollTrigger: {
+        trigger: about, start: 'top bottom+=60%', end: 'top 8%', scrub: 0.8,
+        onUpdate: self => this.#heroFan?.setScatter?.(self.progress),
+      }
     });
+    timeline
+      .to(q('.hero-scroll-hint'), { opacity: 0, duration: 0.12 }, 0)
+      // From the top line down, so nothing slides over what is still there. The title's box is
+      // a mask: its letters leave through the top edge one by one.
+      .to(q('.hero-title .bm-char'), { yPercent: -125, duration: 0.18, stagger: 0.012, ease: 'power2.in' }, 0.02)
+      .to(q('.hero-tagline'), { y: -70, opacity: 0, duration: 0.2 }, 0.16)
+      .to(q('.hero-categories'), { y: -80, opacity: 0, duration: 0.2 }, 0.24)
+      .to(q('.hero-cta-group'), { y: -90, opacity: 0, duration: 0.2 }, 0.32)
+      .to(q('.memory-motif'), { opacity: 0, duration: 0.15 }, 0.1)
+      .to(q('.hero-glow'), { scale: 1.5, opacity: 0, duration: 0.6 }, 0.3)
+      .to(q('.hero-showcase'), { scale: 0.86, y: 40, duration: 0.6 }, 0.4);
+    return () => this.#heroFan?.setScatter?.(0);
   }
 
-  // HeroFanController owns the cards' transforms, so the scroll only hands it an amount
+  // Narrow windows: the hero scrolls away normally and only its fan opens.
+  // HeroFanController owns the cards' transforms, so the scroll only hands it an amount.
   #fanScatter() {
     const stage = document.querySelector('.hero-deck');
     if (!stage || !this.#heroFan?.setScatter) return undefined;
@@ -2387,28 +1916,184 @@ class ScrollMotionController {
     return () => { trigger.kill(); this.#heroFan.setScatter(0); };
   }
 
-  // The headings' characters are already split (EditorialMotionController); here they rise
-  // into place with the scroll instead of on a timer
-  #headingRise() {
-    const hosts = [
-      [document.querySelector('.about-wrap'), document.querySelector('.about-text .section-title')],
-      [document.getElementById('gallery'), document.querySelector('#gallery .section-title')],
-      [document.getElementById('packages'), document.querySelector('#packages .section-title')],
-    ];
-    const undo = [];
-    hosts.forEach(([host, title]) => {
-      const chars = title ? Array.from(title.querySelectorAll('.bm-char')) : [];
-      if (!host || !chars.length) return;
-      host.classList.add('has-title-scrub');
-      this.#gsap.fromTo(chars,
-        { yPercent: 70, rotationX: -70, opacity: 0, transformPerspective: 600 },
-        {
-          yPercent: 0, rotationX: 0, opacity: 1, ease: 'power2.out', stagger: 0.06,
-          scrollTrigger: { trigger: title, start: 'clamp(top 94%)', end: 'clamp(top 64%)', scrub: 0.5 }
-        });
-      undo.push(() => host.classList.remove('has-title-scrub'));
+  // ── Portrait ──
+
+  #portrait() {
+    const about = document.getElementById('about');
+    const wrap = about?.querySelector('.about-wrap');
+    if (!wrap) return undefined;
+    const q = this.#gsap.utils.selector(about);
+    const bio = q('.about-bio')[0];
+    const words = this.#splitWords(bio);
+    const undo = this.#takeOver(wrap, 'has-scrub', 'has-title-scrub');
+
+    // Arriving: the print rises, turns upright and stops leaning towards you
+    this.#gsap.timeline({
+      defaults: { ease: 'none' },
+      scrollTrigger: { trigger: about, start: 'top 85%', end: 'top top', scrub: 1 }
+    })
+      .fromTo(q('.about-img'), { y: 150, rotation: -7, scale: 1.14 }, { y: 0, rotation: -1.5, scale: 1.04 })
+      .fromTo(q('.about-img img'), { scale: 1.3 }, { scale: 1.1 }, 0);
+
+    // Holding: it settles flat and uncropped while the words are read
+    this.#gsap.timeline({
+      defaults: { ease: 'none' },
+      scrollTrigger: { trigger: about, start: 'top top', end: 'bottom bottom', scrub: 1 }
+    })
+      .to(q('.about-img'), { rotation: 0, scale: 1, duration: 0.45 }, 0)
+      .to(q('.about-img img'), { scale: 1, duration: 0.45 }, 0)
+      .fromTo(q('.section-title .bm-char'), ScrollMotionController.#LETTER_DOWN,
+        { ...ScrollMotionController.#LETTER_UP, duration: 0.14, stagger: 0.012 }, 0)
+      .fromTo(q('.about-role'), { y: 24, opacity: 0 }, { y: 0, opacity: 1, duration: 0.12 }, 0.18)
+      .fromTo(words, { opacity: 0.14 }, { opacity: 1, duration: 0.08, stagger: 0.02 }, 0.26)
+      .fromTo(q('.about-bio .bm-hl.under i'), { scaleX: 0 }, { scaleX: 1, duration: 0.12 }, '>-0.04')
+      .to({}, { duration: 0.12 });
+    return undo;
+  }
+
+  #portraitDrift() {
+    const about = document.getElementById('about');
+    const wrap = about?.querySelector('.about-wrap');
+    if (!wrap) return undefined;
+    this.#gsap.fromTo(about.querySelector('.about-img'), { y: 60, rotation: -3 }, {
+      y: 0, rotation: 0, ease: 'none',
+      scrollTrigger: { trigger: wrap, start: 'top bottom', end: 'top 35%', scrub: 0.6 }
     });
-    return () => undo.forEach(fn => fn());
+    this.#gsap.fromTo(about.querySelector('.about-img img'), { scale: 1.18 }, {
+      scale: 1, ease: 'none',
+      scrollTrigger: { trigger: wrap, start: 'top bottom', end: 'top 15%', scrub: 0.6 }
+    });
+    const undoTitle = this.#letters(wrap, about.querySelector('.section-title'));
+    const undoBio = this.#wordReveal(about.querySelector('.about-bio'), wrap, 'clamp(top 88%)', 'clamp(top 52%)');
+    return () => { undoTitle?.(); undoBio?.(); };
+  }
+
+  // ── Gallery ──
+
+  // Every pixel the page scrolls past the frame moves the row, both ways. The visitor can
+  // still drag, swipe or use the arrows at any moment; the row carries on from there.
+  #galleryRun() {
+    const section = document.getElementById('gallery');
+    const frame = section?.querySelector('.gallery-frame');
+    const title = section?.querySelector('.section-title');
+    if (!frame) return undefined;
+    let last = null;
+    const run = window.ScrollTrigger.create({
+      trigger: section, start: 'top top', end: 'bottom 55%',
+      onUpdate: self => {
+        const y = self.scroll();
+        const delta = last === null ? 0 : y - last;
+        last = y;
+        if (delta && !this.#smoothScroll?.travelling) this.#gallery?.driveByScroll?.(delta);
+      },
+      onToggle: self => { last = self.isActive ? self.scroll() : null; }
+    });
+    const undoTitle = this.#letters(section, title);
+    this.#gsap.fromTo(title, { scale: 1.7, transformOrigin: '50% 100%' }, {
+      scale: 1, ease: 'none',
+      scrollTrigger: { trigger: section, start: 'top 90%', end: 'top 12%', scrub: 0.8 }
+    });
+    // Leaving: the frame falls back as Coverage comes up
+    this.#gsap.fromTo(frame, { scale: 1, opacity: 1 }, {
+      scale: 0.93, opacity: 0.25, transformOrigin: '50% 100%', ease: 'none', immediateRender: false,
+      scrollTrigger: { trigger: section, start: 'bottom 88%', end: 'bottom 12%', scrub: true }
+    });
+    return () => { run.kill(); undoTitle?.(); };
+  }
+
+  // ── Coverage ──
+
+  #coverage() {
+    const section = document.getElementById('packages');
+    if (!section) return undefined;
+    const undoTitle = this.#letters(section, section.querySelector('.section-title'));
+    const cards = Array.from(section.querySelectorAll('.packages-grid > *'));
+    cards.forEach((card, i) => {
+      const next = cards[i + 1];
+      if (next) {
+        // Prices must stay readable, so a covered card only shrinks; it never fades
+        this.#gsap.to(card, {
+          scale: 0.92 + i * 0.03, ease: 'none',
+          scrollTrigger: { trigger: next, start: 'top 92%', end: 'top 30%', scrub: true }
+        });
+      }
+      const lines = card.querySelectorAll('li');
+      this.#riseIn(lines, card, 'top 72%');
+    });
+    this.#priceCount();
+    return undoTitle;
+  }
+
+  // ── Closing ──
+
+  #closing() {
+    const section = document.getElementById('closing');
+    const line = section?.querySelector('.closing-line');
+    if (!line) return undefined;
+    const q = this.#gsap.utils.selector(section);
+    const words = this.#splitWords(line);
+    const undo = this.#takeOver(section, 'has-scrub');
+    this.#gsap.fromTo(q('.closing-band'), { y: 140 }, {
+      y: 0, ease: 'none', scrollTrigger: { trigger: section, start: 'top bottom', end: 'top top', scrub: 0.8 }
+    });
+    this.#gsap.timeline({
+      defaults: { ease: 'none' },
+      scrollTrigger: { trigger: section, start: 'top 45%', end: 'bottom bottom', scrub: 0.8 }
+    })
+      .fromTo(line, { scale: 0.72 }, { scale: 1, duration: 0.7 }, 0)
+      .fromTo(words, { opacity: 0.1 }, { opacity: 1, duration: 0.14, stagger: 0.05 }, 0.04)
+      .fromTo(q('.closing-line .bm-hl.under i'), { scaleX: 0 }, { scaleX: 1, duration: 0.14 }, '>-0.06')
+      .fromTo(q('.closing-cta, .closing-note'), { y: 40, opacity: 0 }, { y: 0, opacity: 1, duration: 0.14, stagger: 0.05 }, '>-0.1')
+      .to({}, { duration: 0.08 });
+    return undo;
+  }
+
+  #closingWords() {
+    const section = document.getElementById('closing');
+    return this.#wordReveal(section?.querySelector('.closing-line'), section, 'clamp(top 88%)', 'clamp(top 48%)');
+  }
+
+  #footerRise() {
+    const footer = document.getElementById('footer');
+    const inner = footer?.querySelector('.footer-colophon');
+    if (!inner) return;
+    this.#gsap.fromTo(inner, { y: -90, opacity: 0.2 }, {
+      y: 0, opacity: 1, ease: 'none',
+      scrollTrigger: { trigger: footer, start: 'top bottom', end: 'clamp(bottom bottom)', scrub: true }
+    });
+  }
+
+  // ── Shared pieces ──
+
+  static #LETTER_DOWN = Object.freeze({ yPercent: 70, rotationX: -70, opacity: 0, transformPerspective: 600 });
+  static #LETTER_UP = Object.freeze({ yPercent: 0, rotationX: 0, opacity: 1 });
+
+  // Turns off the timed CSS entrance of whatever a scene animates itself
+  #takeOver(host, ...classes) {
+    host.classList.add(...classes);
+    return () => host.classList.remove(...classes);
+  }
+
+  // A heading's letters (split by EditorialMotionController) rise into place with the scroll
+  #letters(host, title) {
+    const chars = title ? title.querySelectorAll('.bm-char') : [];
+    if (!host || !chars.length) return undefined;
+    this.#gsap.fromTo(chars, ScrollMotionController.#LETTER_DOWN, {
+      ...ScrollMotionController.#LETTER_UP, ease: 'power2.out', stagger: 0.06,
+      scrollTrigger: { trigger: title, start: 'clamp(top 94%)', end: 'clamp(top 64%)', scrub: 0.5 }
+    });
+    return this.#takeOver(host, 'has-title-scrub');
+  }
+
+  // Lines rise out of a blur, once. The blur is short and small, and lite mode goes without.
+  #riseIn(targets, trigger, start) {
+    if (!targets.length) return;
+    const blur = LITE_DEVICE ? {} : { filter: 'blur(8px)' };
+    this.#gsap.fromTo(targets, { y: 30, opacity: 0, ...blur }, {
+      y: 0, opacity: 1, ...(LITE_DEVICE ? {} : { filter: 'blur(0px)' }),
+      duration: 0.95, ease: 'power4.out', stagger: 0.08, clearProps: 'filter,transform,opacity',
+      scrollTrigger: { trigger, start, once: true }
+    });
   }
 
   // Word by word, then the bronze underline under the highlighted phrase
@@ -2416,8 +2101,7 @@ class ScrollMotionController {
     if (!line || !host) return undefined;
     const units = this.#splitWords(line);
     const underline = line.querySelector('.bm-hl.under i');
-    host.classList.add('has-scrub');
-
+    const undo = this.#takeOver(host, 'has-scrub');
     const timeline = this.#gsap.timeline({
       defaults: { ease: 'none' },
       // clamp(): near the ends of the page the range must finish within the scroll that exists
@@ -2425,9 +2109,7 @@ class ScrollMotionController {
     });
     timeline.fromTo(units, { opacity: 0.16 }, { opacity: 1, duration: 0.3, stagger: 0.08 });
     if (underline) timeline.fromTo(underline, { scaleX: 0 }, { scaleX: 1, duration: 0.35 }, '>-0.15');
-
-    // matchMedia reverts the tweens; this hands the line back to the CSS entrance
-    return () => host.classList.remove('has-scrub');
+    return undo;
   }
 
   // React Bits' Count Up, once: each price runs up from zero as the Coverage cards rise
@@ -2917,13 +2599,6 @@ void main() {
     });
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     this.#observers.push(theme);
-    // "Show all photos" buttons are built when a category is first opened
-    const gallery = document.getElementById('gallery');
-    if (gallery) {
-      const later = new MutationObserver(() => this.#adopt(gallery));
-      later.observe(gallery, { childList: true, subtree: true });
-      this.#observers.push(later);
-    }
   }
 
   #adopt(root) {
@@ -3381,459 +3056,27 @@ class SpotlightCardController {
   }
 }
 
-/* ── 8g. LIGHTBOX GRAINIENT (a slow, dark, grainy gradient behind the photo viewer) ── */
-
-// A vanilla port of React Bits' Grainient (MIT + Commons Clause, notice in
-// vendor/reactbits/LICENSE.md): a WebGL2 shader that drifts a gradient into soft waves and
-// adds film grain. Here it only lifts the lightbox's flat black: the palette starts at the
-// overlay colour and stays deep and warm, so the edges blend in and nothing competes with
-// the print. It runs only while the lightbox is open, at 30 fps and 1x resolution, and
-// blooms out from the middle each time it opens. Not ported: the cursor stir and click
-// swirl (clicks in the lightbox navigate), the light-mode palette and the radial type.
-// Reduced motion: a still gradient with fixed grain. No WebGL2, or a lost GPU context:
-// the canvas is removed and the plain overlay remains.
-class LightboxGrainController {
-  static #OPTIONS = Object.freeze({
-    // Overlay black, then deep warm browns up to a dim bronze
-    colors: ['#08080a', '#0e0c0d', '#16120f', '#211a14', '#2e241a'],
-    angle: 55,
-    flow: 0.8,
-    scale: 1.2,
-    softness: 1,
-    speed: 0.6,
-    silk: 0.35,
-    grainAmount: 0.05,
-    grainSize: 1.2,
-    contrast: 1,
-    saturation: 1,
-    introSeconds: 1.6,
-    fps: 30,
-  });
-
-  static #VERTEX = `#version 300 es
-out vec2 vUv;
-void main() {
-  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
-  vUv = p;
-  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
-}`;
-
-  static #FIELD = `#version 300 es
-precision highp float;
-precision highp int;
-uniform float uAspect;
-uniform float uTime;
-uniform vec3 uRamp[8];
-uniform int uCount;
-uniform vec2 uDir;
-uniform float uExtent;
-uniform float uSoftness;
-uniform float uFlow;
-uniform float uScale;
-uniform float uSilk;
-uniform float uContrast;
-uniform float uSaturation;
-uniform float uSettle;
-uniform float uReveal;
-in vec2 vUv;
-out vec4 outColor;
-
-vec2 hash2(vec2 p) {
-  vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.103, 0.0973));
-  q += dot(q, q.yzx + 33.33);
-  return fract((q.xx + q.yz) * q.zy) * 2.0 - 1.0;
-}
-
-float noise(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-  float a = dot(hash2(i), f);
-  float b = dot(hash2(i + vec2(1.0, 0.0)), f - vec2(1.0, 0.0));
-  float c = dot(hash2(i + vec2(0.0, 1.0)), f - vec2(0.0, 1.0));
-  float d = dot(hash2(i + vec2(1.0, 1.0)), f - vec2(1.0, 1.0));
-  return 0.5 + 0.5 * mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-vec2 drift(vec2 p, float t) {
-  vec2 w1 = vec2(
-    noise(p * 0.85 + vec2(t * 0.11, t * 0.07)),
-    noise(p * 0.85 + vec2(4.1, 1.7) - vec2(t * 0.08, t * 0.12))
-  );
-  vec2 w2 = vec2(
-    noise(p * 1.55 + w1 * 1.8 + vec2(1.3, 7.1) + t * 0.05),
-    noise(p * 1.55 + w1 * 1.8 + vec2(6.4, 2.2) - t * 0.06)
-  );
-  return (w1 - 0.5) * 1.1 + (w2 - 0.5) * 0.55;
-}
-
-vec2 warp(vec2 p) {
-  vec2 q = p / uScale;
-  q += vec2(-uDir.y, uDir.x) * uTime * 0.45;
-  return p + drift(q, uTime) * uFlow * uScale * uSettle;
-}
-
-float coord(vec2 p) {
-  return dot(warp(p), uDir) / uExtent + 0.5;
-}
-
-vec3 labToRgb(vec3 lab) {
-  float l = lab.x + 0.3963377774 * lab.y + 0.2158037573 * lab.z;
-  float m = lab.x - 0.1055613458 * lab.y - 0.0638541728 * lab.z;
-  float s = lab.x - 0.0894841775 * lab.y - 1.2914855480 * lab.z;
-  l = l * l * l;
-  m = m * m * m;
-  s = s * s * s;
-  return vec3(
-    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
-    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
-    -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
-  );
-}
-
-vec3 encode(vec3 c) {
-  c = clamp(c, 0.0, 1.0);
-  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
-}
-
-void main() {
-  vec2 p = (vUv - 0.5) * vec2(uAspect, 1.0);
-  float raw = coord(p);
-  float s = clamp(raw, 0.0, 1.0);
-  float scaled = s * float(uCount - 1);
-  int index = int(min(floor(scaled), float(uCount - 2)));
-  float f = scaled - float(index);
-  float edge = max(uSoftness * 0.5, fwidth(scaled) * 0.75);
-  float shaped = smoothstep(0.5 - edge, 0.5 + edge, f);
-  vec3 from = uRamp[0];
-  vec3 to = uRamp[1];
-  for (int i = 0; i < 7; i++) {
-    if (i == index) {
-      from = uRamp[i];
-      to = uRamp[i + 1];
-    }
-  }
-  vec3 lab = mix(from, to, shaped);
-  if (uSilk > 0.0) {
-    vec2 grad = vec2(coord(p + vec2(0.004, 0.0)) - raw, coord(p + vec2(0.0, 0.004)) - raw) / 0.004;
-    vec2 slope = grad * sin(3.14159265 * clamp(raw, 0.0, 1.0)) * uSilk * 4.0;
-    vec3 normal = normalize(vec3(-slope, 1.0));
-    vec3 light = normalize(vec3(-uDir.y, uDir.x, 1.2));
-    float diffuse = dot(normal, light) - light.z;
-    lab = uRamp[0] + (lab - uRamp[0]) * (1.0 + (diffuse * 0.35 + max(diffuse, 0.0) * diffuse * 0.6) * uSilk);
-  }
-  lab = mix(uRamp[0], lab, smoothstep(0.0, 1.0, uReveal * 1.5 - length(vUv - 0.5) * 0.6));
-  lab.x = (lab.x - 0.55) * uContrast + 0.55;
-  lab.yz *= uSaturation;
-  outColor = vec4(encode(labToRgb(lab)), 1.0);
-}`;
-
-  static #COMPOSITE = `#version 300 es
-precision highp float;
-uniform sampler2D uField;
-uniform float uGrain;
-uniform float uGrainSize;
-uniform float uFrame;
-in vec2 vUv;
-out vec4 outColor;
-
-float hash(vec2 p) {
-  vec3 q = fract(vec3(p.xyx) * 0.1031);
-  q += dot(q, q.yzx + 33.33);
-  return fract((q.x + q.y) * q.z);
-}
-
-float clump(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
-}
-
-void main() {
-  vec3 color = texture(uField, vUv).rgb;
-  vec2 pixel = gl_FragCoord.xy + uFrame * vec2(17.0, 59.0);
-  float fine = hash(pixel) + hash(pixel + 7.13) - 1.0;
-  float coarse = (clump(pixel / max(uGrainSize, 1.0)) - 0.5) * 2.0;
-  float grain = mix(fine, coarse, clamp(uGrainSize - 1.0, 0.0, 1.0) * 0.8);
-  float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-  color += grain * uGrain * (0.45 + 2.2 * luma * (1.0 - luma));
-  outColor = vec4(clamp(color, 0.0, 1.0), 1.0);
-}`;
-
-  #transitionCoordinator;
-  #lightbox = null;
-  #canvas = null;
-  #gl = null;
-  #field = null;
-  #composite = null;
-  #vao = null;
-  #target = null;
-  #buffer = null;
-  #fieldSize = { width: 0, height: 0 };
-  #ramp = new Float32Array(8 * 3);
-  #view = { width: 1, height: 1 };
-  #time = 0;
-  #intro = 1;
-  #frameSeed = 0;
-  #grainClock = 0;
-  #raf = 0;
-  #last = 0;
-  #lastDraw = 0;
-  #open = false;
-  #resizeObserver = null;
-  #classObserver = null;
-
-  constructor(transitionCoordinator) {
-    this.#transitionCoordinator = transitionCoordinator;
-    this.#lightbox = document.getElementById('lightbox');
-    if (!this.#lightbox || typeof requestAnimationFrame !== 'function'
-      || typeof ResizeObserver !== 'function' || typeof MutationObserver !== 'function'
-      || typeof this.#lightbox.prepend !== 'function') return;
-    const canvas = document.createElement('canvas');
-    const gl = canvas.getContext?.('webgl2', { alpha: false, antialias: false, depth: false, stencil: false });
-    if (!gl || !this.#setup(gl)) return;
-    canvas.className = 'lightbox-grain';
-    canvas.setAttribute('aria-hidden', 'true');
-    canvas.addEventListener('webglcontextlost', () => this.#teardown());
-    this.#lightbox.prepend(canvas);
-    this.#canvas = canvas;
-    this.#gl = gl;
-    this.#bind();
-  }
-
-  // ── Colour (ported): the ramp is blended in Oklab so the dark steps stay even ──
-
-  static #toLab([r, g, b]) {
-    const linear = v => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
-    const lr = linear(r);
-    const lg = linear(g);
-    const lb = linear(b);
-    const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
-    const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
-    const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
-    return [
-      0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
-      1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
-      0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
-    ];
-  }
-
-  static #hexToRgb(hex) {
-    const n = parseInt(hex.slice(1), 16);
-    return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
-  }
-
-  // ── WebGL setup ──
-
-  static #program(gl, fragmentSource) {
-    const compile = (type, source) => {
-      const shader = gl.createShader(type);
-      if (!shader) return null;
-      gl.shaderSource(shader, source);
-      gl.compileShader(shader);
-      if (gl.getShaderParameter(shader, gl.COMPILE_STATUS)) return shader;
-      gl.deleteShader(shader);
-      return null;
-    };
-    const vertex = compile(gl.VERTEX_SHADER, LightboxGrainController.#VERTEX);
-    const fragment = compile(gl.FRAGMENT_SHADER, fragmentSource);
-    const program = gl.createProgram();
-    if (!vertex || !fragment || !program) return null;
-    gl.attachShader(program, vertex);
-    gl.attachShader(program, fragment);
-    gl.linkProgram(program);
-    gl.deleteShader(vertex);
-    gl.deleteShader(fragment);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      gl.deleteProgram(program);
-      return null;
-    }
-    const uniforms = {};
-    const count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
-    for (let i = 0; i < count; i++) {
-      const info = gl.getActiveUniform(program, i);
-      if (!info) continue;
-      const name = info.name.replace(/\[0\]$/, '');
-      uniforms[name] = gl.getUniformLocation(program, name);
-    }
-    return { program, uniforms };
-  }
-
-  #setup(gl) {
-    this.#field = LightboxGrainController.#program(gl, LightboxGrainController.#FIELD);
-    this.#composite = LightboxGrainController.#program(gl, LightboxGrainController.#COMPOSITE);
-    if (!this.#field || !this.#composite) return false;
-    this.#vao = gl.createVertexArray();
-    this.#target = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.#target);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    this.#buffer = gl.createFramebuffer();
-    LightboxGrainController.#OPTIONS.colors.forEach((hex, i) => {
-      this.#ramp.set(LightboxGrainController.#toLab(LightboxGrainController.#hexToRgb(hex)), i * 3);
-    });
-    return true;
-  }
-
-  // ── Open / close ──
-
-  #bind() {
-    this.#resizeObserver = new ResizeObserver(() => this.#resize());
-    this.#resizeObserver.observe(this.#lightbox);
-    this.#classObserver = new MutationObserver(() => this.#sync());
-    this.#classObserver.observe(this.#lightbox, { attributes: true, attributeFilter: ['class'] });
-    document.addEventListener('visibilitychange', () => {
-      this.#last = 0;
-      this.#wake();
-    });
-    this.#sync();
-  }
-
-  #sync() {
-    const open = this.#lightbox.classList.contains('open');
-    if (open === this.#open) return;
-    this.#open = open;
-    if (!open) {
-      cancelAnimationFrame(this.#raf);
-      this.#raf = 0;
-      return;
-    }
-    // Each opening blooms the colours out from the middle again
-    this.#intro = this.#reduced ? 1 : 0;
-    this.#last = 0;
-    this.#resize();
-  }
-
-  get #reduced() {
-    return Boolean(this.#transitionCoordinator?.prefersReducedMotion);
-  }
-
-  #resize() {
-    if (!this.#open || !this.#gl) return;
-    const gl = this.#gl;
-    this.#view.width = Math.max(1, this.#lightbox.clientWidth);
-    this.#view.height = Math.max(1, this.#lightbox.clientHeight);
-    // A soft gradient needs no retina pixels; 1x keeps a full-screen shader cheap
-    this.#canvas.width = this.#view.width;
-    this.#canvas.height = this.#view.height;
-    const width = Math.max(1, Math.round(this.#canvas.width / 2));
-    const height = Math.max(1, Math.round(this.#canvas.height / 2));
-    if (width !== this.#fieldSize.width || height !== this.#fieldSize.height) {
-      this.#fieldSize.width = width;
-      this.#fieldSize.height = height;
-      gl.bindTexture(gl.TEXTURE_2D, this.#target);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.#buffer);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.#target, 0);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    }
-    this.#draw();
-    this.#wake();
-  }
-
-  #wake() {
-    if (!this.#raf && this.#open && this.#gl && !document.hidden) {
-      this.#raf = requestAnimationFrame(t => this.#frame(t));
-    }
-  }
-
-  #frame(now) {
-    this.#raf = 0;
-    if (!this.#open || !this.#gl || document.hidden) return;
-    const o = LightboxGrainController.#OPTIONS;
-    if (this.#reduced && this.#intro >= 1) return;
-    // Hold to 30 fps: the drift is slow, and this runs the whole time a photo is open
-    if (this.#lastDraw && now - this.#lastDraw < 1000 / o.fps - 2) {
-      this.#raf = requestAnimationFrame(t => this.#frame(t));
-      return;
-    }
-    const dt = this.#last ? Math.min(0.05 * 2, Math.max(0.001, (now - this.#last) / 1000)) : 1 / o.fps;
-    this.#last = now;
-    this.#lastDraw = now;
-    this.#time += dt * o.speed * 0.16;
-    if (this.#intro < 1) this.#intro = Math.min(1, this.#intro + dt / o.introSeconds);
-    this.#grainClock += dt;
-    if (this.#grainClock > 1 / 24) {
-      this.#grainClock = 0;
-      this.#frameSeed = (this.#frameSeed + 1) % 97;
-    }
-    this.#draw();
-    this.#raf = requestAnimationFrame(t => this.#frame(t));
-  }
-
-  #draw() {
-    const gl = this.#gl;
-    const o = LightboxGrainController.#OPTIONS;
-    const fu = this.#field.uniforms;
-    const cu = this.#composite.uniforms;
-    const aspect = this.#view.width / this.#view.height;
-    const radians = (o.angle * Math.PI) / 180;
-    const intro = this.#intro;
-    gl.bindVertexArray(this.#vao);
-    gl.disable(gl.BLEND);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.#buffer);
-    gl.viewport(0, 0, this.#fieldSize.width, this.#fieldSize.height);
-    gl.useProgram(this.#field.program);
-    gl.uniform1f(fu.uAspect, aspect);
-    gl.uniform1f(fu.uTime, this.#time);
-    gl.uniform3fv(fu.uRamp, this.#ramp);
-    gl.uniform1i(fu.uCount, o.colors.length);
-    gl.uniform2f(fu.uDir, Math.sin(radians), Math.cos(radians));
-    gl.uniform1f(fu.uExtent, aspect * Math.abs(Math.sin(radians)) + Math.abs(Math.cos(radians)));
-    gl.uniform1f(fu.uSoftness, o.softness);
-    gl.uniform1f(fu.uFlow, o.flow);
-    gl.uniform1f(fu.uScale, o.scale);
-    gl.uniform1f(fu.uSilk, o.silk);
-    gl.uniform1f(fu.uContrast, o.contrast);
-    gl.uniform1f(fu.uSaturation, o.saturation);
-    gl.uniform1f(fu.uSettle, intro * intro * (3 - 2 * intro));
-    gl.uniform1f(fu.uReveal, intro);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, this.#canvas.width, this.#canvas.height);
-    gl.useProgram(this.#composite.program);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.#target);
-    gl.uniform1i(cu.uField, 0);
-    gl.uniform1f(cu.uGrain, o.grainAmount);
-    gl.uniform1f(cu.uGrainSize, o.grainSize);
-    gl.uniform1f(cu.uFrame, this.#frameSeed);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-  }
-
-  #teardown() {
-    cancelAnimationFrame(this.#raf);
-    this.#raf = 0;
-    this.#gl = null;
-    this.#resizeObserver?.disconnect();
-    this.#classObserver?.disconnect();
-    this.#canvas?.remove();
-  }
-}
-
-/* ── 8h. LIGHTBOX CAROUSEL (the photo viewer as a row of matted prints bending through glass) ── */
+/* ── 8h. WORKS CAROUSEL ("Selected Works" as a row of photographs bending through glass) ── */
 
 // A vanilla port of React Bits' FlexCarousel (MIT + Commons Clause, notice in
 // vendor/reactbits/LICENSE.md), written against WebGL2 directly instead of the `ogl` library.
-// The open viewer shows the category as a row of prints; past the edge of an invisible lens
-// the row bends away (the "liquid" preset). LightboxController still owns everything else:
-// which photo is current, the caption and counter, the #photo- hash, keys and arrows. Arrows
-// and keys glide the row; dragging, flicking, wheeling or clicking a side print moves it and
-// reports the photo it lands on. Clicking the centred print enlarges it in place (the others
-// part and the bend melts); Escape or another click lowers it. Changes from the original to fit
-// the site: every card wears the off-white mat of the print view, photos are never cropped
-// (no 8% overscan, no in-card parallax), the "bloom" intro replays on every opening, only
-// the centred print loads its full-size file, a side print is centred on click rather than
-// also opened, and the component's caption, counter, keyboard and autoplay are left to the
-// viewer. Reduced motion: no intro bloom or squeeze, and moves land without gliding.
-// No WebGL2, or a lost GPU context: the canvas goes and the single-print viewer returns.
-class LightboxCarousel {
+// It draws the open category as a row of photographs across the full width of the page; past
+// the edge of an invisible lens the row bends away (the "liquid" preset). GalleryPresenter
+// owns which photo is current, the caption, the counter, the keys and the arrows; dragging,
+// flicking, scrolling sideways or clicking a side photo moves the row, which then reports the
+// photo it lands on. Vertical scrolling and vertical swipes always belong to the page; the
+// scroll scenes pass some of that on through drive().
+// Clicking the centred photo enlarges it inside the stage (the others part and the bend
+// melts); Escape or another click lowers it. Changes from the original: photos are never
+// cropped (no 8% overscan, no in-card parallax), the "bloom" intro waits until the stage is
+// in view and replays on every category, only the centred photo loads its full-size file, a
+// side photo is centred on click rather than also opened, and the caption, counter, keyboard
+// and autoplay are left out. Reduced motion: no bloom or squeeze, moves land without gliding.
+// It draws only while something moves and the stage is on screen.
+class WorksCarousel {
   static #OPTIONS = Object.freeze({
     // "liquid" preset, with the bend and the rainbow split toned down: across a full screen
-    // the preset curled the outer prints into the top bar and fringed photos with colour
+    // the preset curled the outer photos right off the stage and fringed photos with colour
     lensWidth: 0.74,
     lensHeight: 1.18,
     tilt: 62,
@@ -3844,19 +3087,20 @@ class LightboxCarousel {
     // component props from the owner's integration
     gap: 12,
     squeeze: 0.2,
-    // fitted to the viewer
-    cardHeight: 0.76,   // share of the band between the top bar and the caption
-    radius: 2,          // the print mat's corner
-    mat: 0.04,          // mat width as a share of card height; the bottom is 1.5x, like the print view
+    // fitted to the stage
+    cardHeight: 0.76,   // share of the stage height; the rest is room for the bend
+    radius: 4,          // --radius-photo
     introSeconds: 1.6,  // "bloom"
+    scrollRatio: 1.15,  // row px per page px, for a window as wide as it is tall
   });
+  // The canvas reaches past the stage by this much (.works-canvas uses the same numbers), so a
+  // bent photo is never cut off flat and the glass never samples beyond the drawn scene
+  static #BLEED = Object.freeze({ x: 40, y: 88 });
   static #TAPS = 12;
   static #PIXEL_BUDGET = 4.5e6;
-  // Prints fetched on each side of the centred one; the rest load as the row moves, so opening
-  // the viewer on a phone doesn't download and hold the whole category at once
+  // Photos fetched on each side of the centred one; the rest load as the row moves, so a phone
+  // never downloads and holds a whole category at once
   static #LOAD_REACH = 4;
-  static #MAT_COLOR = [250 / 255, 248 / 255, 245 / 255];
-  static #EMPTY = [28 / 255, 28 / 255, 32 / 255];
 
   static #CARD_VERTEX = `#version 300 es
 in vec2 aPosition;
@@ -3869,18 +3113,16 @@ void main() {
   gl_Position = vec4(px.x / uResolution.x * 2.0 - 1.0, 1.0 - px.y / uResolution.y * 2.0, 0.0, 1.0);
 }`;
 
-  // A print on its mat: the photo fills the inner box at its own aspect ratio, never cropped
+  // The photo fills its card at its own aspect ratio, never cropped
   static #CARD_FRAGMENT = `#version 300 es
 precision highp float;
 uniform sampler2D tMap;
 uniform vec2 uSize;
-uniform vec3 uMat;
 uniform float uRadius;
 uniform float uAlpha;
 uniform float uReady;
 uniform float uDpr;
 uniform vec3 uPlaceholder;
-uniform vec3 uMatColor;
 in vec2 vLocal;
 out vec4 fragColor;
 
@@ -3893,14 +3135,8 @@ void main() {
   vec2 hs = uSize * 0.5;
   float sd = roundedBox(vLocal, hs, min(uRadius, min(hs.x, hs.y)));
   float mask = clamp(0.5 - sd * uDpr, 0.0, 1.0);
-  vec2 innerMin = vec2(-hs.x + uMat.x, -hs.y + uMat.y);
-  vec2 innerMax = vec2(hs.x - uMat.x, hs.y - uMat.z);
-  vec2 innerHalf = max((innerMax - innerMin) * 0.5, vec2(0.5));
-  float sdIn = roundedBox(vLocal - (innerMin + innerMax) * 0.5, innerHalf, 0.0);
-  float photo = clamp(0.5 - sdIn * uDpr, 0.0, 1.0);
-  vec2 uv = clamp((vLocal - innerMin) / (innerHalf * 2.0), 0.0, 1.0);
-  vec3 inside = mix(uPlaceholder, texture(tMap, uv).rgb, uReady);
-  vec3 color = mix(uMatColor, inside, photo);
+  vec2 uv = clamp(vLocal / uSize + 0.5, 0.0, 1.0);
+  vec3 color = mix(uPlaceholder, texture(tMap, uv).rgb, uReady);
   float alpha = mask * uAlpha;
   fragColor = vec4(color * alpha, alpha);
 }`;
@@ -3967,8 +3203,8 @@ void main() {
     vec3 base = color.rgb / color.a;
     vec3 sumColor = vec3(0.0);
     vec3 sumWeight = vec3(0.0);
-    for (int i = 0; i < ${LightboxCarousel.#TAPS}; i++) {
-      float s = (float(i) + 0.5) / float(${LightboxCarousel.#TAPS});
+    for (int i = 0; i < ${WorksCarousel.#TAPS}; i++) {
+      float s = (float(i) + 0.5) / float(${WorksCarousel.#TAPS});
       vec4 c = textureGrad(tScene, shifted + spread * (s - 0.5), gx, gy);
       vec3 w = max(1.0 - abs(vec3(s) - vec3(0.15, 0.5, 0.85)) * 2.6, 0.0) * c.a;
       sumColor += c.rgb * (w / max(c.a, 0.002));
@@ -3982,7 +3218,7 @@ void main() {
 }`;
 
   #transitionCoordinator;
-  #lightbox;
+  #stage;
   #canvas = null;
   #gl = null;
   #card = null;
@@ -3995,17 +3231,26 @@ void main() {
 
   #slots = [];
   #key = '';
-  #view = { width: 1, height: 1, dpr: 1, top: 0, bottom: 1 };
+  // The canvas, bleed included; stageW and stageH are the stage itself
+  #view = { width: 1, height: 1, stageW: 1, stageH: 1, dpr: 1 };
   #pos = 0;
   #vel = 0;
   #goal = 0;
   #mode = 'spring';
   #wheelAt = 0;
+  // Page-driven travel: where the row would be without snapping (null when something else
+  // moved it), and which way the page was going
+  #carry = null;
+  #lean = 0;
   #raf = 0;
   #last = 0;
   #dirty = true;
   #resizePending = true;
   #open = false;
+  #near = false;       // close enough to the window to start loading photos
+  #inView = false;
+  #arrived = false;    // enough of the stage has been seen to play the intro
+  #empty = [0.5, 0.5, 0.5];
   #activeIndex = -1;
   #reported = -1;
   #pendingIndex = -1;
@@ -4015,6 +3260,7 @@ void main() {
   #lastPos = 0;
   #lensBase = 0;
   #hiSlot = null;
+  #handover = Promise.resolve();
   #instances = [];
   #hover = '';
   #focus = { index: -1, t: 0, v: 0, target: 0 };
@@ -4024,36 +3270,33 @@ void main() {
     dragging: false, dragged: false, touch: false, samples: [],
   };
 
+  onPass = null;       // (index) => void: another photo is passing the middle
   onSettle = null;     // (index) => void: the row came to rest on another photo
-  onBackdrop = null;   // () => void: a click that hit no print
+  onLost = null;       // () => void: the GPU context went away
 
-  constructor(lightbox, transitionCoordinator) {
-    this.#lightbox = lightbox;
+  constructor(stage, transitionCoordinator) {
+    this.#stage = stage;
     this.#transitionCoordinator = transitionCoordinator;
-    if (!lightbox || typeof requestAnimationFrame !== 'function' || typeof ResizeObserver !== 'function'
-      || typeof lightbox.insertBefore !== 'function') return;
+    if (!stage || typeof requestAnimationFrame !== 'function' || typeof ResizeObserver !== 'function'
+      || typeof IntersectionObserver !== 'function') return;
     const canvas = document.createElement('canvas');
     const gl = canvas.getContext?.('webgl2', {
       alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false,
     });
     if (!gl || !this.#setup(gl)) return;
-    canvas.className = 'lightbox-carousel';
+    canvas.className = 'works-canvas';
     canvas.setAttribute('aria-hidden', 'true');
     canvas.addEventListener('webglcontextlost', () => this.#teardown());
-    lightbox.insertBefore(canvas, lightbox.querySelector('.lightbox-topbar'));
+    stage.appendChild(canvas);
     this.#canvas = canvas;
     this.#gl = gl;
     this.#probe = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    this.#readEmptyColor();
     this.#bind();
   }
 
   get active() {
     return Boolean(this.#gl);
-  }
-
-  // True while the row is the visible view
-  get isShowing() {
-    return Boolean(this.#gl) && this.#open;
   }
 
   get #reduced() {
@@ -4107,11 +3350,11 @@ void main() {
   }
 
   #setup(gl) {
-    this.#card = LightboxCarousel.#program(gl, LightboxCarousel.#CARD_VERTEX, LightboxCarousel.#CARD_FRAGMENT);
-    this.#lens = LightboxCarousel.#program(gl, LightboxCarousel.#LENS_VERTEX, LightboxCarousel.#LENS_FRAGMENT);
+    this.#card = WorksCarousel.#program(gl, WorksCarousel.#CARD_VERTEX, WorksCarousel.#CARD_FRAGMENT);
+    this.#lens = WorksCarousel.#program(gl, WorksCarousel.#LENS_VERTEX, WorksCarousel.#LENS_FRAGMENT);
     if (!this.#card || !this.#lens) return false;
-    this.#quad = LightboxCarousel.#geometry(gl, [-0.5, -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, 0.5]);
-    this.#triangle = LightboxCarousel.#geometry(gl, [-1, -1, 3, -1, -1, 3]);
+    this.#quad = WorksCarousel.#geometry(gl, [-0.5, -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, 0.5]);
+    this.#triangle = WorksCarousel.#geometry(gl, [-1, -1, 3, -1, -1, 3]);
     this.#anisotropy = gl.getExtension('EXT_texture_filter_anisotropic');
     this.#target.texture = gl.createTexture();
     this.#target.fbo = gl.createFramebuffer();
@@ -4122,7 +3365,7 @@ void main() {
     const gl = this.#gl;
     const texture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([28, 28, 32, 255]));
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -4157,7 +3400,7 @@ void main() {
       loaded: false,
       failed: false,
       ready: 0,
-      color: LightboxCarousel.#EMPTY,
+      color: null,
       grid: null,
       full: null,
       fullLoading: false,
@@ -4167,17 +3410,18 @@ void main() {
     const image = new Image();
     slot.image = image;
     image.decoding = 'async';
-    image.onload = () => {
+    image.onload = () => this.#whenDecoded(image, picture => {
       if (!this.#slots.includes(slot) || !this.#gl) return;
-      slot.grid = image;
+      slot.grid = image; // the browser may drop its decoded copy; a bitmap would stay in memory
       slot.aspect = (image.naturalWidth || 1) / (image.naturalHeight || 1);
-      slot.color = this.#averageColor(image);
-      this.#upload(slot.texture, image);
+      slot.color = this.#averageColor(picture);
+      this.#upload(slot.texture, picture);
+      picture.close?.();
       slot.loaded = true;
       this.#start();
-    };
+    });
     image.onerror = () => {
-      // The small derivative is missing: fall back to the full WebP, as the grid does
+      // The small derivative is missing: use the full WebP once
       if (!slot.failed && image.src.indexOf('.grid.webp') !== -1 && asset.webpSrc) {
         slot.failed = true;
         image.src = asset.webpSrc;
@@ -4190,10 +3434,24 @@ void main() {
     return slot;
   }
 
+  // Decodes off the main thread, then hands photos over one per frame: nine arriving at once
+  // froze a slow phone for a moment just as the gallery came into view
+  #whenDecoded(image, use) {
+    const decoded = typeof createImageBitmap === 'function'
+      ? createImageBitmap(image).catch(() => image)
+      : Promise.resolve(image);
+    this.#handover = Promise.all([decoded, this.#handover]).then(([picture]) => new Promise(done => {
+      requestAnimationFrame(() => {
+        use(picture);
+        done();
+      });
+    }));
+  }
+
   #loadAround(index) {
     const n = this.#slots.length;
-    if (!n || index < 0) return;
-    const reach = Math.min(LightboxCarousel.#LOAD_REACH, Math.floor(n / 2));
+    if (!n || index < 0 || !this.#near) return;
+    const reach = Math.min(WorksCarousel.#LOAD_REACH, Math.floor(n / 2));
     for (let d = 0; d <= reach; d++) {
       this.#request(this.#slots[(index + d) % n]);
       this.#request(this.#slots[(index - d + n) % n]);
@@ -4206,10 +3464,18 @@ void main() {
     slot.image.src = slot.asset.gridSrc || slot.asset.webpSrc || slot.asset.src;
   }
 
+  // The tone a photo's place holds until it has loaded: the theme's mat colour
+  #readEmptyColor() {
+    const value = getComputedStyle(document.documentElement).getPropertyValue('--surface-mat').trim();
+    const hex = /^#([0-9a-f]{6})$/i.exec(value)?.[1];
+    if (hex) this.#empty = [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
+    this.#dirty = true;
+  }
+
   #averageColor(image) {
     try {
       const ctx = this.#probe;
-      if (!ctx) return LightboxCarousel.#EMPTY;
+      if (!ctx) return null;
       ctx.canvas.width = 8;
       ctx.canvas.height = 8;
       ctx.drawImage(image, 0, 0, 8, 8);
@@ -4222,7 +3488,7 @@ void main() {
       }
       return sum.map(v => v / 64 / 255);
     } catch {
-      return LightboxCarousel.#EMPTY;
+      return null;
     }
   }
 
@@ -4236,8 +3502,8 @@ void main() {
     this.#slots = images.map((asset, i) => this.#loadSlot(asset, i));
   }
 
-  // The centred print swaps its 960px texture for the full-size file the print view uses;
-  // the one it replaces goes back to the small one, so only one large texture is held.
+  // The centred photo swaps its 960px texture for the full-size file; the one
+  // it replaces goes back to the small one, so only one large texture is held.
   #sharpen(index) {
     const slot = this.#slots[index];
     if (!slot || slot === this.#hiSlot) return;
@@ -4246,30 +3512,36 @@ void main() {
     if (!slot.loaded) return;
     if (slot.full) {
       this.#upload(slot.texture, slot.full);
+      // About 11 MB decoded; the file itself stays in the browser's cache for the next visit
+      slot.full.close?.();
+      slot.full = null;
       this.#hiSlot = slot;
       return;
     }
-    if (slot.fullLoading || !slot.asset.webpSrc) return;
+    if (LITE_DEVICE || slot.fullLoading || !slot.asset.webpSrc) return;
     slot.fullLoading = true;
     const image = new Image();
     image.decoding = 'async';
-    image.onload = () => {
+    image.onload = () => this.#whenDecoded(image, picture => {
       slot.fullLoading = false;
-      if (!this.#slots.includes(slot) || !this.#gl) return;
-      slot.full = image;
-      if (this.#activeIndex === slot.index && this.#settled) this.#sharpen(slot.index);
-    };
+      const wanted = this.#gl && this.#slots.includes(slot) && this.#activeIndex === slot.index;
+      if (!wanted) {
+        picture.close?.();
+        return;
+      }
+      slot.full = picture;
+      if (this.#settled) this.#sharpen(slot.index);
+    });
     image.onerror = () => { slot.fullLoading = false; };
     image.src = slot.asset.webpSrc;
   }
 
-  // ── Viewer API ──
+  // ── GalleryPresenter API ──
 
   open(images, index) {
     if (!this.#gl || !images?.length) return;
     this.#setItems(images);
     this.#open = true;
-    this.#lightbox.classList.add('has-carousel');
     this.#focus.target = 0;
     this.#focus.t = 0;
     this.#focus.v = 0;
@@ -4285,25 +3557,10 @@ void main() {
     this.#start();
   }
 
-  close() {
-    this.#open = false;
-    cancelAnimationFrame(this.#raf);
-    this.#raf = 0;
-    this.#pointer.down = false;
-    this.#pointer.dragging = false;
-    this.#canvas?.removeAttribute('data-dragging');
-    this.#setHover('');
-    // A blank canvas, so the next opening never flashes the last frame
-    if (this.#gl) {
-      this.#gl.bindFramebuffer(this.#gl.FRAMEBUFFER, null);
-      this.#gl.clearColor(0, 0, 0, 0);
-      this.#gl.clear(this.#gl.COLOR_BUFFER_BIT);
-    }
-  }
-
-  // The viewer moved to another photo (arrows, keys, hash)
+  // Another photo was chosen (arrows, keys, a hero card, a link)
   show(index) {
-    if (!this.isShowing || index < 0 || index >= this.#slots.length) return;
+    if (!this.#gl || !this.#open || index < 0 || index >= this.#slots.length) return;
+    this.#carry = null;
     this.#reported = index;
     this.#loadAround(index);
     this.closeFocus();
@@ -4313,14 +3570,35 @@ void main() {
       this.#jumpTo(index);
     } else {
       const m = this.#layout;
-      this.#goal += LightboxCarousel.#wrap(m.centers[index] - this.#goal, m.loop);
+      this.#goal += WorksCarousel.#wrap(m.centers[index] - this.#goal, m.loop);
       this.#mode = 'spring';
     }
     this.#dirty = true;
     this.#start();
   }
 
-  // Lowers an enlarged print; true when there was one
+  // The page scrolled `delta` px past the held stage. A full run of the frame carries the row
+  // about two and a half windows sideways, whatever the screen.
+  drive(delta) {
+    if (!this.#gl || !this.#open || !this.#inView || !this.#layout || this.#pointer.dragging) return;
+    this.closeFocus();
+    // Carry on from the unsnapped position: otherwise short scrolls with a pause between them
+    // would each snap back and the row would never get anywhere
+    const travel = delta * WorksCarousel.#OPTIONS.scrollRatio * Math.max(0.8, this.#view.stageW / window.innerHeight);
+    this.#carry = (this.#carry ?? this.#goal) + travel;
+    this.#lean = Math.sign(delta);
+    this.#goal = this.#carry;
+    this.#mode = 'wheel';
+    this.#wheelAt = performance.now();
+    this.#start();
+  }
+
+  // Enlarges the centred photo, or lowers it again
+  toggleFocus() {
+    if (!this.closeFocus() && this.#intro.done && this.#activeIndex >= 0) this.#openFocus(this.#activeIndex);
+  }
+
+  // Lowers an enlarged photo; true when there was one
   closeFocus() {
     if (this.#focus.target === 0) return false;
     this.#focus.target = 0;
@@ -4345,6 +3623,7 @@ void main() {
   }
 
   #jumpTo(index) {
+    this.#carry = null;
     this.#pendingIndex = index;
     this.#resnap = true;
   }
@@ -4360,24 +3639,20 @@ void main() {
   }
 
   static #easeOut(value) {
-    return 1 - Math.pow(1 - LightboxCarousel.#clamp01(value), 3);
+    return 1 - Math.pow(1 - WorksCarousel.#clamp01(value), 3);
   }
 
   static #easeInOut(value) {
-    const t = LightboxCarousel.#clamp01(value);
+    const t = WorksCarousel.#clamp01(value);
     return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
   }
 
   #metrics() {
-    const o = LightboxCarousel.#OPTIONS;
-    const bandH = Math.max(80, this.#view.bottom - this.#view.top);
-    // Prints share one height, so cap it where a 3:2 print (most of the set) still fits
-    // within 92% of the width: a 3:2 card is about 1.43x its height once matted
-    const cardH = Math.max(40, Math.min(o.cardHeight * bandH, (this.#view.width * 0.92) / 1.43));
-    const mat = Math.max(4, Math.round(cardH * o.mat));
-    const matBottom = Math.round(mat * 1.5);
-    const innerH = cardH - mat - matBottom;
-    const widths = this.#slots.map(slot => slot.aspect * innerH + mat * 2);
+    const o = WorksCarousel.#OPTIONS;
+    // Photos share one height, so cap it where a 3:2 frame (most of the set) still fits
+    // within 92% of the width
+    const cardH = Math.max(40, Math.min(o.cardHeight * this.#view.stageH, (this.#view.stageW * 0.92) / 1.5));
+    const widths = this.#slots.map(slot => slot.aspect * cardH);
     const centers = [];
     let cursor = 0;
     widths.forEach(w => {
@@ -4385,8 +3660,8 @@ void main() {
       cursor += w + o.gap;
     });
     return {
-      cardH, mat, matBottom, bandH, widths, centers, gap: o.gap,
-      loop: Math.max(cursor, 1), homeY: (this.#view.top + this.#view.bottom) / 2,
+      cardH, widths, centers, gap: o.gap,
+      loop: Math.max(cursor, 1), homeY: this.#view.height / 2,
     };
   }
 
@@ -4394,7 +3669,7 @@ void main() {
     let best = 0;
     let bestDist = Infinity;
     m.centers.forEach((center, i) => {
-      const dist = Math.abs(LightboxCarousel.#wrap(center - at, m.loop));
+      const dist = Math.abs(WorksCarousel.#wrap(center - at, m.loop));
       if (dist < bestDist) {
         bestDist = dist;
         best = i;
@@ -4405,12 +3680,12 @@ void main() {
 
   #snapPoint(m, at) {
     const i = this.#nearest(m, at);
-    return at + LightboxCarousel.#wrap(m.centers[i] - at, m.loop);
+    return at + WorksCarousel.#wrap(m.centers[i] - at, m.loop);
   }
 
   #remap(from, to, at) {
     const i = this.#nearest(from, at);
-    const offset = LightboxCarousel.#wrap(at - from.centers[i], from.loop);
+    const offset = WorksCarousel.#wrap(at - from.centers[i], from.loop);
     const cycles = Math.round((at - offset - from.centers[i]) / from.loop);
     return cycles * to.loop + to.centers[i] + offset * (to.widths[i] / from.widths[i]);
   }
@@ -4438,12 +3713,16 @@ void main() {
   // ── Size ──
 
   #applyResize() {
-    const width = Math.max(1, this.#lightbox.clientWidth);
-    const height = Math.max(1, this.#lightbox.clientHeight);
-    const budget = Math.sqrt(LightboxCarousel.#PIXEL_BUDGET / (width * height));
+    const stageW = Math.max(1, this.#stage.clientWidth);
+    const stageH = Math.max(1, this.#stage.clientHeight);
+    const width = stageW + WorksCarousel.#BLEED.x * 2;
+    const height = stageH + WorksCarousel.#BLEED.y * 2;
+    const budget = Math.sqrt(WorksCarousel.#PIXEL_BUDGET / (width * height));
     const dpr = Math.min(window.devicePixelRatio || 1, 2, budget);
     this.#view.width = width;
     this.#view.height = height;
+    this.#view.stageW = stageW;
+    this.#view.stageH = stageH;
     this.#view.dpr = dpr;
     this.#canvas.width = Math.max(2, Math.round(width * dpr));
     this.#canvas.height = Math.max(2, Math.round(height * dpr));
@@ -4462,32 +3741,7 @@ void main() {
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t.texture, 0);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
-    this.#measureBand();
     this.#dirty = true;
-  }
-
-  // The row lives in the band between the top bar and whatever sits under it at the bottom
-  // (the caption, plus the arrow row on phones and tablets)
-  #measureBand() {
-    const box = this.#lightbox.getBoundingClientRect();
-    const height = this.#view.height;
-    const topbar = this.#lightbox.querySelector('.lightbox-topbar')?.getBoundingClientRect();
-    let top = topbar ? topbar.bottom - box.top : 64;
-    let bottom = height - 72;
-    ['.lightbox-caption', '#lightbox-prev', '#lightbox-next'].forEach(selector => {
-      const r = this.#lightbox.querySelector(selector)?.getBoundingClientRect();
-      if (!r || !r.height) return;
-      const y = r.top - box.top;
-      if (y > height * 0.5) bottom = Math.min(bottom, y);
-    });
-    top += 8;
-    bottom -= 8;
-    if (bottom - top < 120) {
-      top = Math.max(0, (top + bottom) / 2 - 60);
-      bottom = top + 120;
-    }
-    this.#view.top = top;
-    this.#view.bottom = bottom;
   }
 
   // ── Input ──
@@ -4508,7 +3762,22 @@ void main() {
     new ResizeObserver(() => {
       this.#resizePending = true;
       this.#start();
-    }).observe(this.#lightbox);
+    }).observe(this.#stage);
+    new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting)) return;
+      this.#near = true;
+      this.#loadAround(this.#pendingIndex >= 0 ? this.#pendingIndex : this.#activeIndex);
+    }, { rootMargin: '600px 0px' }).observe(this.#stage);
+    new IntersectionObserver(entries => {
+      // A busy page delivers several reports at once: only the last one is still true
+      this.#inView = entries[entries.length - 1].isIntersecting;
+      if (entries.some(entry => entry.intersectionRatio >= 0.35)) this.#arrived = true;
+      if (this.#inView) this.#start();
+    }, { threshold: [0, 0.35] }).observe(this.#stage);
+    new MutationObserver(() => {
+      this.#readEmptyColor();
+      this.#start();
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) this.#start();
     });
@@ -4536,6 +3805,7 @@ void main() {
     p.x = x;
     p.y = y;
     p.startPos = this.#pos;
+    this.#carry = null;
     p.dragging = false;
     p.dragged = false;
     p.samples = [{ x, t: e.timeStamp }];
@@ -4558,7 +3828,7 @@ void main() {
       const dy = y - p.startY;
       const slop = p.touch ? 10 : 5;
       if (!p.dragging) {
-        // A mostly vertical touch drag belongs to the viewer (swipe down closes it)
+        // A mostly vertical touch drag scrolls the page
         if (p.touch && Math.abs(dy) > slop && Math.abs(dy) > Math.abs(dx)) {
           p.down = false;
           return;
@@ -4627,19 +3897,15 @@ void main() {
       this.#pointer.dragged = false;
       return;
     }
-    if (!this.isShowing || !this.#intro.done && !this.#intro.running) return;
-    e.stopPropagation();
+    if (!this.#open || (!this.#intro.done && !this.#intro.running)) return;
     if (this.closeFocus()) return;
     const [x, y] = this.#local(e);
     const hit = this.#hit(x, y);
-    if (!hit) {
-      this.onBackdrop?.();
-      return;
-    }
+    if (!hit) return;
     if (hit.index === this.#activeIndex && Math.abs(this.#goal - this.#pos) < 2) {
       this.#openFocus(hit.index);
     } else if (this.#layout) {
-      // A side print comes to the centre; a second click enlarges it
+      // A side photo comes to the centre; a second click enlarges it
       const rel = (hit.x0 + hit.x1) / 2 - this.#view.width / 2;
       this.#goal = this.#snapPoint(this.#layout, this.#pos + rel);
       this.#mode = 'spring';
@@ -4647,20 +3913,18 @@ void main() {
     }
   }
 
+  // Only sideways scrolling (a trackpad swipe, or Shift + wheel) moves the row
   #onWheel(e) {
-    if (e.ctrlKey || !this.isShowing) return;
-    let dx = e.deltaX;
-    let dy = e.deltaY;
-    if (e.shiftKey && Math.abs(dx) < Math.abs(dy)) {
-      dx = dy;
-      dy = 0;
-    }
-    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.#view.height : 1;
-    const horizontal = Math.abs(dx) > Math.abs(dy);
+    if (e.ctrlKey || !this.#open) return;
+    const sideways = Math.abs(e.deltaX) > Math.abs(e.deltaY);
+    if (!sideways && !e.shiftKey) return;
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.#view.stageW : 1;
     e.preventDefault();
+    e.stopPropagation(); // not Lenis' business
+    this.#carry = null;
     this.#skipIntro();
     if (this.closeFocus()) return;
-    const delta = Math.max(-120, Math.min(120, (horizontal ? dx : dy) * unit));
+    const delta = Math.max(-120, Math.min(120, (sideways ? e.deltaX : e.deltaY) * unit));
     this.#goal += delta * 1.25;
     this.#mode = 'wheel';
     this.#wheelAt = e.timeStamp;
@@ -4696,7 +3960,7 @@ void main() {
   // ── Frame loop (ported) ──
 
   #start() {
-    if (this.#raf || !this.#gl || !this.#open || document.hidden) return;
+    if (this.#raf || !this.#gl || !this.#open || !this.#inView || document.hidden) return;
     this.#last = 0;
     this.#raf = requestAnimationFrame(t => this.#frame(t));
   }
@@ -4712,16 +3976,16 @@ void main() {
     const t = intro.running ? intro.t : 1;
     if (t >= 1) return e;
     if (this.#reduced) {
-      e.sceneAlpha = LightboxCarousel.#easeOut(t);
-      e.strength = LightboxCarousel.#easeOut(t);
+      e.sceneAlpha = WorksCarousel.#easeOut(t);
+      e.strength = WorksCarousel.#easeOut(t);
       return e;
     }
-    // "bloom": prints fade in from the centre outwards while the bend forms
+    // "bloom": photos fade in from the centre outwards while the bend forms
     const width = this.#view.width;
-    e.strength = LightboxCarousel.#easeInOut((t - 0.2) / 0.8);
+    e.strength = WorksCarousel.#easeInOut((t - 0.2) / 0.8);
     e.card = rel => {
       const delay = Math.min(Math.abs(rel) / (width * 0.6), 1) * 0.25;
-      const local = LightboxCarousel.#easeOut((t - delay) / 0.55);
+      const local = WorksCarousel.#easeOut((t - delay) / 0.55);
       return { alpha: local, scale: 0.92 + 0.08 * local };
     };
     return e;
@@ -4729,16 +3993,17 @@ void main() {
 
   #frame(now) {
     this.#raf = 0;
-    if (!this.#gl || !this.#open || document.hidden) return;
+    if (!this.#gl || !this.#open || !this.#inView || document.hidden) return;
     if (this.#resizePending) {
       this.#resizePending = false;
       this.#applyResize();
     }
     const n = this.#slots.length;
     if (!n) return;
-    const o = LightboxCarousel.#OPTIONS;
+    const o = WorksCarousel.#OPTIONS;
     const reduced = this.#reduced;
-    const dt = this.#last ? Math.min(0.05, Math.max(0.001, (now - this.#last) / 1000)) : 1 / 60;
+    const elapsed = this.#last ? (now - this.#last) / 1000 : 1 / 60;
+    const dt = Math.min(0.05, Math.max(0.001, elapsed));
     this.#last = now;
     const m = this.#metrics();
     let animating = false;
@@ -4752,18 +4017,20 @@ void main() {
       this.#pendingIndex = -1;
       this.#lastPos = this.#pos;
     } else if (this.#layout && this.#layout.loop !== m.loop) {
-      // A photo finished loading and changed its width: keep the same print centred
+      // A photo finished loading and changed its width: keep the same photo centred
       this.#pos = this.#remap(this.#layout, m, this.#pos);
       this.#goal = this.#remap(this.#layout, m, this.#goal);
+      if (this.#carry !== null) this.#carry = this.#remap(this.#layout, m, this.#carry);
       this.#pointer.startPos = this.#pos + (this.#pointer.x - this.#pointer.startX);
       this.#lastPos = this.#pos;
       animating = true;
     }
     this.#layout = m;
 
-    // The intro starts once the centred print and its neighbours are in, or after a moment
+    // The intro starts once the stage is well in view and the centred photo and its
+    // neighbours are in, or after a moment
     const intro = this.#intro;
-    if (!intro.running && !intro.done) {
+    if (!intro.running && !intro.done && this.#arrived) {
       if (!intro.since) intro.since = now;
       const c = this.#nearest(m, this.#goal);
       const near = [c, (c + 1) % n, (c + n - 1) % n].every(i => this.#slots[i].loaded || this.#slots[i].failed);
@@ -4771,7 +4038,8 @@ void main() {
       animating = true;
     }
     if (intro.running) {
-      intro.t = Math.min(1, intro.t + dt / (reduced ? 0.35 : o.introSeconds));
+      // Real time, not the capped step: a slow phone must not wait longer for its photos
+      intro.t = Math.min(1, intro.t + Math.min(0.25, elapsed) / (reduced ? 0.35 : o.introSeconds));
       if (intro.t >= 1) {
         intro.running = false;
         intro.done = true;
@@ -4780,7 +4048,8 @@ void main() {
     }
 
     if (this.#mode === 'wheel' && now - this.#wheelAt > 150) {
-      this.#goal = this.#snapPoint(m, this.#goal);
+      const lean = this.#carry === null ? 0 : this.#lean * m.widths[this.#nearest(m, this.#goal)] * 0.2;
+      this.#goal = this.#snapPoint(m, this.#goal + lean);
       this.#mode = 'spring';
     }
     if (!this.#pointer.dragging) {
@@ -4811,12 +4080,16 @@ void main() {
       const shift = Math.round(this.#pos / m.loop) * m.loop;
       this.#pos -= shift;
       this.#goal -= shift;
+      if (this.#carry !== null) this.#carry -= shift;
       this.#pointer.startPos -= shift;
       this.#lastPos -= shift;
     }
 
     const nearest = this.#nearest(m, this.#pos);
-    if (nearest !== this.#activeIndex) this.#loadAround(nearest);
+    if (nearest !== this.#activeIndex) {
+      this.#loadAround(nearest);
+      if (this.#mode === 'wheel' || this.#carry !== null || this.#pointer.dragging) this.onPass?.(nearest);
+    }
     this.#activeIndex = nearest;
     if (this.#settled && intro.done) {
       if (this.#activeIndex !== this.#reported) {
@@ -4826,7 +4099,7 @@ void main() {
       this.#sharpen(this.#activeIndex);
     }
 
-    // Prints shrink a little while the row travels fast
+    // Photos shrink a little while the row travels fast
     const travel = Math.abs(this.#pos - this.#lastPos) / dt;
     this.#lastPos = this.#pos;
     const energyTarget = reduced ? 0 : Math.min(travel / 2600, 1);
@@ -4846,20 +4119,20 @@ void main() {
     } else {
       animating = true;
     }
-    const focusAmount = LightboxCarousel.#clamp01(focus.t);
-    const focusEase = LightboxCarousel.#easeInOut(focusAmount);
-    const width = this.#view.width;
+    const focusAmount = WorksCarousel.#clamp01(focus.t);
+    const focusEase = WorksCarousel.#easeInOut(focusAmount);
+    const { stageW, stageH } = this.#view;
     const focusW = focus.index >= 0 && focus.index < n ? m.widths[focus.index] : m.cardH;
-    // Enlarged, a print fills the band or 92% of the width, whichever comes first. The
+    // Enlarged, a photo fills the stage or 92% of the width, whichever comes first. The
     // component stops at 1.3x; on phones, where the shared height keeps portraits small,
-    // this lets a tapped print fill the screen.
-    const focusScale = Math.max(1, Math.min((m.bandH * 0.98) / m.cardH, (width * 0.92) / focusW));
+    // this lets a tapped photo fill the stage.
+    const focusScale = Math.max(1, Math.min((stageH * 0.98) / m.cardH, (stageW * 0.92) / focusW));
 
     // The glass is sized from the width, as in the component, but never so small that its
-    // bending edge reaches the centred print: on narrow screens it grows, so the photo being
+    // bending edge reaches the centred photo: on narrow screens it grows, so the photo being
     // viewed stays flat and only the neighbours bend. Its flat middle is about 0.29 of its size.
     const centred = m.widths[this.#activeIndex] || m.cardH;
-    const lensTarget = Math.max(width, (centred / 2 + 16) / 0.29);
+    const lensTarget = Math.max(stageW, (centred / 2 + 16) / 0.29);
     if (!this.#lensBase || reduced) this.#lensBase = lensTarget;
     else this.#lensBase += (lensTarget - this.#lensBase) * (1 - Math.exp(-dt / 0.25));
     if (Math.abs(lensTarget - this.#lensBase) > 0.5) animating = true;
@@ -4882,16 +4155,16 @@ void main() {
 
   #draw(m, focusAmount, focusEase, focusScale) {
     const gl = this.#gl;
-    const o = LightboxCarousel.#OPTIONS;
+    const o = WorksCarousel.#OPTIONS;
     const { width, height, dpr } = this.#view;
     const effects = this.#introEffects();
     const homeX = width / 2;
     const n = this.#slots.length;
-    const shrink = 1 - LightboxCarousel.#clamp01(o.squeeze) * this.#energy;
+    const shrink = 1 - WorksCarousel.#clamp01(o.squeeze) * this.#energy;
     const draws = [];
     for (let i = 0; i < n; i++) {
       const w = m.widths[i];
-      const baseRel = LightboxCarousel.#wrap(m.centers[i] - this.#pos, m.loop);
+      const baseRel = WorksCarousel.#wrap(m.centers[i] - this.#pos, m.loop);
       for (let k = -3; k <= 3; k++) {
         const rel = baseRel + k * m.loop;
         if (Math.abs(rel) - w / 2 > width + 40) continue;
@@ -4905,7 +4178,7 @@ void main() {
             scale *= 1 + (focusScale - 1) * focusEase;
           } else {
             const order = Math.min(Math.abs(rel) / width, 1) * 0.25;
-            const part = LightboxCarousel.#easeInOut(focusAmount * 1.25 - order);
+            const part = WorksCarousel.#easeInOut(focusAmount * 1.25 - order);
             px += Math.sign(rel) * part * width * 0.7;
             alpha *= 1 - part;
           }
@@ -4917,7 +4190,7 @@ void main() {
     }
     draws.sort((a, b) => Math.abs(b.rel) - Math.abs(a.rel));
 
-    // Prints into the off-screen scene
+    // Photos into the off-screen scene
     const t = this.#target;
     gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
     gl.viewport(0, 0, t.width, t.height);
@@ -4931,7 +4204,6 @@ void main() {
     gl.uniform2f(cu.uResolution, width, height);
     gl.uniform1f(cu.uDpr, dpr);
     gl.uniform1f(cu.uRadius, o.radius);
-    gl.uniform3fv(cu.uMatColor, LightboxCarousel.#MAT_COLOR);
     gl.uniform1i(cu.tMap, 0);
     gl.activeTexture(gl.TEXTURE0);
     this.#instances = [];
@@ -4940,10 +4212,9 @@ void main() {
       gl.bindTexture(gl.TEXTURE_2D, slot.texture);
       gl.uniform4f(cu.uRect, d.x, d.y, d.cw + 2, d.ch + 2);
       gl.uniform2f(cu.uSize, d.cw, d.ch);
-      gl.uniform3f(cu.uMat, m.mat * d.scale, m.mat * d.scale, m.matBottom * d.scale);
       gl.uniform1f(cu.uAlpha, d.alpha);
       gl.uniform1f(cu.uReady, slot.ready);
-      gl.uniform3fv(cu.uPlaceholder, slot.color);
+      gl.uniform3fv(cu.uPlaceholder, slot.color || this.#empty);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       this.#instances.push({
         index: d.i, x0: d.x - d.cw / 2, x1: d.x + d.cw / 2, y0: d.y - d.ch / 2, y1: d.y + d.ch / 2,
@@ -4963,16 +4234,18 @@ void main() {
     gl.uniform2f(lu.uResolution, width, height);
     gl.uniform1f(lu.uDpr, dpr);
     gl.uniform2f(lu.uCenter, homeX, m.homeY);
-    const base = this.#lensBase || width;
+    const base = this.#lensBase || this.#view.stageW;
     const halfW = Math.max((o.lensWidth * base) / 2, 1);
     const halfH = Math.max((o.lensHeight * base) / 2, 1);
     gl.uniform2f(lu.uHalf, halfW, halfH);
     gl.uniform1f(lu.uAngle, (o.tilt * Math.PI) / 180);
-    gl.uniform1f(lu.uExponent, 2 + Math.pow(1 - LightboxCarousel.#clamp01(o.roundness), 1.5) * 10);
+    gl.uniform1f(lu.uExponent, 2 + Math.pow(1 - WorksCarousel.#clamp01(o.roundness), 1.5) * 10);
     const inner = Math.max(4, o.reach * (halfW + halfH) * 0.5);
     gl.uniform1f(lu.uInner, inner);
     gl.uniform1f(lu.uOuter, inner * 1.6);
-    gl.uniform1f(lu.uFlow, o.bend * (halfW + halfH) * 0.45);
+    // On very wide windows the bend stops where the canvas does
+    const room = (height - m.cardH) / 2 - 8;
+    gl.uniform1f(lu.uFlow, Math.min(o.bend * (halfW + halfH) * 0.45, room));
     gl.uniform1f(lu.uDispersion, o.dispersion * 0.12);
     gl.uniform1f(lu.uStrength, effects.strength * (1 - focusEase));
     gl.uniform1f(lu.uSceneAlpha, effects.sceneAlpha);
@@ -4987,7 +4260,7 @@ void main() {
     this.#open = false;
     this.#slots = [];
     this.#canvas?.remove();
-    this.#lightbox?.classList.remove('has-carousel');
+    this.onLost?.();
   }
 }
 
@@ -4999,9 +4272,8 @@ void main() {
 // background-position; here the CSS keyframe filmGrainShift moves each layer by transform,
 // so nothing repaints. The grain sits behind the page, never over a photograph, so overlay
 // mixes it only with the page fill. Hosts: the fixed .grain behind the page, plus the nav,
-// the pinned category bar and the footer, whose solid fills would otherwise hide it. The
-// photo viewer pauses it (it has its own grain). Reduced motion: still grain, like the
-// component's fps 0. Not ported: dust, scratches, scanlines, flicker, coloured grain (all
+// About while it is a sheet over the hero, and the footer: their solid fills would hide it. Reduced motion: still grain,
+// like the component's fps 0. Not ported: dust, scratches, scanlines, flicker, coloured grain (all
 // off in the Film preset).
 class FilmGrainController {
   // The Film preset (2026-11-20); opacity is --film-grain-opacity, fps is filmGrainShift
@@ -5011,7 +4283,7 @@ class FilmGrainController {
     seed: 1013904223,
   });
 
-  static #HOSTS = ['.grain', '#navbar', '.gallery-controls', '#footer'];
+  static #HOSTS = ['.grain', '#navbar', '.about-wrap', '#footer'];
 
   constructor() {
     const tile = FilmGrainController.#paintTile();
@@ -5198,28 +4470,29 @@ class VelocityBandController {
 const repository            = new PortfolioRepository(photoData, CATS);
 const transitionCoordinator = new ViewTransitionCoordinator();
 const themeManager          = new ThemeManager(transitionCoordinator);
-const lightboxController    = new LightboxController(transitionCoordinator);
-const galleryPresenter      = new GalleryPresenter(repository, transitionCoordinator, lightboxController);
-const telemetryHud          = new TelemetryHudController();
-const editorialMotion       = new EditorialMotionController(transitionCoordinator);
-const heroFan               = new HeroFanController(transitionCoordinator);
+ScrollMotionController.prepare();
+const curtain               = new CurtainController();
+const smoothScroll          = new SmoothScroll(transitionCoordinator);
+const galleryPresenter      = new GalleryPresenter(repository, smoothScroll);
+const telemetryHud          = new TelemetryHudController(smoothScroll);
+const editorialMotion       = new EditorialMotionController(transitionCoordinator, curtain);
+const heroFan               = new HeroFanController(transitionCoordinator, curtain);
 const jellyTabs             = new JellyTabsController(transitionCoordinator);
 
 // Scroll motion and the decorative layers start after the first paint, one per idle moment,
 // so a slow phone never runs them all in one long task (measured on a 6x slowed phone: one
-// 477 ms task before this). Every control already works without them, and a #photo- link
-// that opened the viewer during start-up is handed to the carousel when it arrives.
+// 477 ms task before this). The gallery's carousel goes first; the tabs, arrows and links
+// already work before it, and it opens on whichever photo they chose.
 const whenIdle = typeof requestIdleCallback === 'function'
   ? task => requestIdleCallback(task, { timeout: 1000 })
   : task => setTimeout(task, 50);
 const deferredStart = [
-  () => new ScrollMotionController(heroFan),
+  () => galleryPresenter.attachCarousel(new WorksCarousel(document.getElementById('works-stage'), transitionCoordinator)),
+  () => new ScrollMotionController(heroFan, galleryPresenter, smoothScroll),
   () => new FilmGrainController(),
   () => LITE_DEVICE || new SpecularEdgeController(transitionCoordinator),
   () => new SpotlightCardController(transitionCoordinator),
   () => new VelocityBandController(transitionCoordinator),
-  () => lightboxController.attachCarousel(new LightboxCarousel(document.getElementById('lightbox'), transitionCoordinator)),
-  () => LITE_DEVICE || new LightboxGrainController(transitionCoordinator),
 ];
 const startNext = () => {
   const task = deferredStart.shift();
